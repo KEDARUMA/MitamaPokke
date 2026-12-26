@@ -1,0 +1,30 @@
+{
+  "name": "oboyucho",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "ChatGPTから資料を登録・検索する個人向けメモ基盤",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "wrangler dev --local",
+    "dev:preview": "wrangler dev --local --ip 127.0.0.1 --var LOCAL_WEB_PREVIEW:1",
+    "dev:media": "node --env-file=.dev.vars scripts/media-local.mjs",
+    "dev:documents": "node --env-file=.dev.vars scripts/documents-local.mjs",
+    "db:migrate": "wrangler d1 migrations apply DB --local",
+    "test": "node --test",
+    "build": "esbuild src/index.js --bundle --format=esm --platform=browser --loader:.html=text --outfile=dist/server/index.js"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "miniflare": "5.20261217.1",
+    "wrangler": "4.177.0"
+  },
+  "dependencies": {
+    "@zip.js/zip.js": "2.29.0",
+    "htmlparser2": "12.0.0",
+    "marked": "18.4.4",
+    "saxes": "6.0.0"
+  }
+}

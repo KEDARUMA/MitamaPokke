@@ -1,0 +1,607 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>資料の登録と検索 | oboyucho</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --paper: #f4f3ec;
+      --panel: #fffefa;
+      --ink: #1c2b26;
+      --muted: #4e6058;
+      --line: #d5dbd3;
+      --accent: #235b46;
+      --accent-tint: #edf4eb;
+      --error: #ae3832;
+      font: 16px/1.65 -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Yu Gothic", sans-serif;
+      color: var(--ink);
+      background: var(--paper);
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body { margin: 0; }
+    .site-header { border-bottom: 1px solid var(--line); }
+    .header-inner, main { width: min(1100px, calc(100% - 52px)); margin-inline: auto; }
+    .header-inner { min-height: 4.5rem; display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+    .brand { font: 700 1.52rem/1 Georgia, serif; letter-spacing: -.055em; }
+    .environment { display: flex; gap: .5rem; align-items: center; color: var(--muted); font-size: .875rem; }
+    .environment::before { content: ""; width: .48rem; height: .48rem; border-radius: 50%; background: var(--accent); }
+    main { padding: clamp(2rem, 6vw, 4.5rem) 0 3rem; }
+    h1, h2, h3, p { margin: 0; }
+    h1 { font-size: clamp(1.9rem, 4.5vw, 3rem); letter-spacing: -.07em; line-height: 1.22; margin-bottom: .75rem; }
+    h2 { font-size: 1.24rem; letter-spacing: -.04em; }
+    h3 { font-size: 1rem; overflow-wrap: anywhere; }
+    .intro { color: var(--muted); }
+    .panels { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1.25rem; margin-top: 2rem; align-items: start; }
+    .panel { background: var(--panel); border: 1px solid var(--line); border-radius: .9rem; padding: clamp(1.1rem, 3vw, 1.85rem); min-width: 0; }
+    .panel-heading { padding-bottom: .9rem; margin-bottom: 1.15rem; border-bottom: 1px solid var(--line); }
+    .import-panel { margin-top: 1.25rem; }
+    .import-job, .import-detail { margin-top: .6rem; }
+    .import-job { display: flex; gap: .35rem 1rem; align-items: baseline; justify-content: space-between; flex-wrap: wrap; }
+    .import-detail summary { cursor: pointer; color: var(--accent); }
+    .mode { display: inline-flex; gap: .25rem; padding: .22rem; border: 1px solid var(--line); border-radius: .5rem; margin-bottom: 1rem; }
+    label { display: block; font-weight: 600; font-size: .9rem; margin-bottom: .27rem; }
+    input, textarea, button, select { font: inherit; color: inherit; }
+    input, textarea, select { width: 100%; padding: .61rem .72rem; border: 1px solid #aebcb1; background: #fff; border-radius: .4rem; }
+    textarea { resize: vertical; min-height: 9rem; display: block; }
+    .field + .field { margin-top: .75rem; }
+    .row { display: flex; align-items: center; gap: .65rem; flex-wrap: wrap; }
+    .actions { margin-top: 1rem; }
+    button, .download {
+      background: transparent; border: 1px solid var(--line); border-radius: .42rem;
+      padding: .46rem .8rem; min-height: 2.55rem; cursor: pointer; font-size: .89rem; font-weight: 600;
+    }
+    button:hover, .download:hover { background: var(--accent-tint); }
+    .mode button { border-color: transparent; min-height: 2rem; padding: .2rem .7rem; }
+    .mode button[aria-pressed="true"] { background: var(--accent-tint); color: var(--accent); }
+    .primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+    .primary:hover { background: #174735; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    button:disabled { opacity: .6; cursor: wait; }
+    .hint, .status { color: var(--muted); font-size: .875rem; }
+    .hint { margin-top: .52rem; }
+    .status:not(:empty) { margin-top: .8rem; }
+    .status[data-error="true"] { color: var(--error); }
+    .file-box { padding: .85rem; border: 1px dashed #9ead9e; background: #fcfcf8; border-radius: .5rem; }
+    .file-box input { padding: .35rem; }
+    .search-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .55rem; }
+    .receipt, .result { margin-top: 1rem; padding: .85rem; border: 1px solid var(--line); border-radius: .5rem; }
+    .receipt { background: var(--accent-tint); }
+    .receipt .row, .result .row { margin-top: .5rem; }
+    .result-list { list-style: none; padding: 0; margin: 0; }
+    .excerpt { color: var(--muted); margin-top: .32rem; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .91rem; }
+    .download { display: inline-grid; place-items: center; color: var(--accent); text-decoration: none; background: var(--panel); }
+    .state { color: var(--accent); font-size: .875rem; }
+    @media (max-width: 720px) {
+      .header-inner, main { width: calc(100% - 30px); }
+      .panels { grid-template-columns: 1fr; gap: 1rem; }
+    }
+  </style>
+</head>
+<body data-semantic="LOCAL_SEMANTIC_ENABLED">
+  <header class="site-header">
+    <div class="header-inner">
+      <span class="brand">oboyucho</span>
+      <span class="environment">ローカル検証</span>
+    </div>
+  </header>
+  <main>
+    <h1>資料の登録と検索</h1>
+    <p class="intro">テキストやファイルを登録し、保存した原本を取り出せます。</p>
+    <div class="panels">
+      <section class="panel" aria-labelledby="register-heading">
+        <h2 class="panel-heading" id="register-heading">資料を登録</h2>
+        <form id="register">
+          <div class="mode" role="group" aria-label="登録する資料の種類">
+            <button id="text-mode" type="button" aria-pressed="true">テキスト</button>
+            <button id="file-mode" type="button" aria-pressed="false">ファイル</button>
+          </div>
+          <div id="text-fields">
+            <div class="field">
+              <label for="title">ファイル名</label>
+              <input id="title" placeholder="メモ.txt" maxlength="100">
+            </div>
+            <div class="field">
+              <label for="body">本文</label>
+              <textarea id="body" placeholder="保存するテキストを入力"></textarea>
+            </div>
+          </div>
+          <div id="file-fields" class="file-box" hidden>
+            <label for="file">ファイルを選択</label>
+            <input id="file" type="file" disabled>
+            <p class="hint" id="file-hint">上限 8 MiB。テキスト形式のファイルは本文も検索できます。</p>
+          </div>
+          <div class="row actions">
+            <button class="primary" id="save" type="submit">登録</button>
+            <button id="sample" type="button">サンプルを入力</button>
+          </div>
+        </form>
+        <p class="status" id="register-status" role="status"></p>
+        <article class="receipt" id="receipt" aria-label="登録した資料" hidden>
+          <h3 id="receipt-name"></h3>
+          <p class="state" id="receipt-state" role="status"></p>
+          <p class="state" id="semantic-state" role="status" hidden></p>
+          <div class="row">
+            <a class="download" id="receipt-download" download>原本をダウンロード</a>
+            <button id="retry" type="button" hidden>索引化を再試行</button>
+          </div>
+        </article>
+      </section>
+
+      <section class="panel" aria-labelledby="search-heading">
+        <h2 class="panel-heading" id="search-heading">本文を検索</h2>
+        <form id="search">
+          <label for="query">検索語</label>
+          <div class="search-row">
+            <input id="query" type="search" placeholder="例：議事録" maxlength="120" required>
+            <button class="primary" id="search-button" type="submit">検索</button>
+          </div>
+          <div class="field" id="search-modes" hidden>
+            <label for="search-mode">検索方式</label>
+            <select id="search-mode">
+              <option value="hybrid">部分一致と意味検索</option>
+              <option value="text">部分一致</option>
+              <option value="semantic">意味検索</option>
+            </select>
+          </div>
+          <p class="hint" id="search-hint">処理済みのテキストを部分一致で検索します。</p>
+        </form>
+        <p class="status" id="search-status" role="status"></p>
+        <ul class="result-list" id="results" aria-label="検索結果"></ul>
+      </section>
+    </div>
+    <section class="panel import-panel" aria-labelledby="import-heading">
+      <h2 class="panel-heading" id="import-heading">ノートを取り込む</h2>
+      <form id="import-form">
+        <div class="field">
+          <label for="import-source">移行元</label>
+          <select id="import-source">
+            <option value="auto">ZIPの中身から自動判定</option>
+            <option value="google-keep">Google Keep</option>
+            <option value="evernote">Evernote</option>
+            <option value="notion">Notion</option>
+            <option value="apple-notes">Apple Notes</option>
+            <option value="onenote">OneNote</option>
+          </select>
+        </div>
+        <label for="import-file" id="import-file-label">エクスポートZIP</label>
+        <input id="import-file" type="file" accept=".zip,application/zip" required>
+        <p class="hint">ZIPを選ぶと、内容を確認して取り込みます。自動判定できない場合は履歴で移行元を選べます。</p>
+        <div class="row actions">
+          <button type="submit" class="primary" id="import-upload">保存して取り込む</button>
+          <button type="button" id="import-pause" hidden>一時停止</button>
+        </div>
+      </form>
+      <p class="status" id="import-status" role="status"></p>
+      <ul class="result-list" id="import-jobs" aria-label="取り込み履歴"></ul>
+    </section>
+  </main>
+  <script nonce="LOCAL_SCRIPT_NONCE">
+    // 画面の各要素をフォーム名で参照する。
+    const element = (id) => document.getElementById(id);
+
+    // APIから返る索引状態を画面表示に変換する。
+    const stateLabels = {
+      pending: "索引化を待っています",
+      processing: "本文を索引化しています",
+      indexed: "本文を検索できます",
+      skipped: "原本を保存しました。この形式の本文は検索対象外です",
+      failed: "索引化に失敗しました",
+      not_indexed: "索引化されていません",
+      unavailable: "索引の状態を取得できません",
+    };
+    const waiting = new Set(["pending", "processing"]);
+    const retryable = new Set(["failed", "unavailable", "not_indexed"]);
+    const semanticEnabled = document.body.dataset.semantic === "true";
+    element("search-modes").hidden = !semanticEnabled;
+    if (semanticEnabled) element("search-hint").textContent = "意味検索は本文の言い換えや、索引済みのPDF・Excel・画像・音声・動画に対応します。";
+    let mode = "text";
+    let receipt;
+    let importRunning = false;
+    let importPaused = false;
+    const importSources = {
+      auto: ["自動判定", "エクスポートZIP", ".zip,application/zip"],
+      "google-keep": ["Google Keep", "Google TakeoutのZIP", ".zip,application/zip"],
+      evernote: ["Evernote", "EvernoteのENEX", ".enex"],
+      notion: ["Notion", "NotionのMarkdown・CSV ZIP", ".zip,application/zip"],
+      "apple-notes": ["Apple Notes", "Apple NotesのMarkdown・PDF・ZIP", ".md,.markdown,.pdf,.zip"],
+      onenote: ["OneNote", "OneNoteのノートブックZIPまたはセクション", ".zip,.one"],
+    };
+    const zipSources = ["google-keep", "notion", "apple-notes", "onenote"];
+
+    // 同一オリジンのローカルAPIだけに接続する。
+    async function request(path, options) {
+      const response = await fetch(path, { ...options, mode: "same-origin", cache: "no-store" });
+      const result = await response.json().catch(() => null);
+      if (!response.ok) throw new Error(result?.error ?? "操作に失敗しました。");
+      if (!result) throw new Error("処理結果を取得できませんでした。");
+      return result;
+    }
+
+    // 状況メッセージの内容と色を更新する。
+    function showStatus(id, message, error = false) {
+      const target = element(id);
+      target.textContent = message;
+      target.dataset.error = String(error);
+    }
+
+    // サーバーに残った取り込み履歴から、元ファイルを再送せずに再開する。
+    async function refreshImportJobs() {
+      const { imports } = await request("/api/imports");
+      const list = element("import-jobs");
+      list.replaceChildren();
+      for (const job of imports) {
+        const row = document.createElement("li");
+        row.className = "import-job";
+        const label = document.createElement("span");
+        label.textContent = importSources[job.source][0] + "　" + job.fileName + "　" + importProgress(job);
+        row.append(label);
+        if (job.state === "needs_source") {
+          row.append(importSourceReview(job));
+        } else if (job.state !== "complete") {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.textContent = "取り込みを再開";
+          button.setAttribute("aria-label", job.fileName + " の取り込みを再開");
+          button.disabled = importRunning;
+          button.addEventListener("click", () => runImportJob(job));
+          row.append(button);
+        }
+        list.append(row);
+      }
+    }
+
+    // 自動判定で保留したZIPに取り込み元を指定する。
+    function importSourceReview(job) {
+      const form = document.createElement("form");
+      form.className = "row";
+      const select = document.createElement("select");
+      select.required = true;
+      select.setAttribute("aria-label", job.fileName + " の取り込み元");
+      select.disabled = importRunning;
+      select.add(new Option("取り込み元を選ぶ", ""));
+      for (const source of job.candidates.length ? job.candidates : zipSources) {
+        select.add(new Option(importSources[source][0], source));
+      }
+      const button = document.createElement("button");
+      button.type = "submit";
+      button.textContent = "選んで取り込む";
+      button.setAttribute("aria-label", job.fileName + " を選んだ形式で取り込む");
+      button.disabled = importRunning;
+      form.append(select, button);
+      form.addEventListener("submit", (event) => {
+        event.preventDefault();
+        if (select.value) runImportJob(job, null, select.value);
+      });
+      return form;
+    }
+
+    // 新規保存、重複、ゴミ箱をそれぞれ件数で表示する。
+    function importProgress(job) {
+      const trash = job.source === "google-keep" ? `、ゴミ箱 ${job.trashed}件` : "";
+      const count = `新規 ${job.imported}件、登録済み ${job.duplicates}件` + trash;
+      if (job.state === "complete") return "完了　" + count;
+      if (job.state === "uploading") return "ファイルの保存状況を確認できます";
+      if (job.state === "needs_source") return job.error;
+      const progress = job.total === null ? `${job.processed}件処理済み` : `${job.processed}/${job.total}件`;
+      return job.error ? progress + "　" + job.error : progress + "　" + count;
+    }
+
+    // 一時停止は現在の処理単位が終わってから止める。
+    async function runImportJob(job, file = null, source = null) {
+      if (importRunning) return;
+      importRunning = true;
+      importPaused = false;
+      element("import-upload").disabled = true;
+      element("import-source").disabled = true;
+      element("import-pause").hidden = !job;
+      for (const control of element("import-jobs").querySelectorAll("button, select")) control.disabled = true;
+      try {
+        if (file) {
+          showStatus("import-status", "エクスポートファイルを保存しています…");
+          job = await request("/api/imports", {
+            method: "POST", headers: { "content-type": "application/octet-stream",
+              "x-import-format": source, "x-file-name": encodeURIComponent(file.name) },
+            body: file,
+          });
+          element("import-file").value = "";
+        }
+        element("import-pause").hidden = false;
+        element("import-pause").disabled = false;
+        do {
+          const message = job.source === "auto"
+            ? (job.state === "needs_source" ? "保存済みZIPを取り込んでいます…" : "保存済みZIPの書き出し元を確認しています…")
+            : importSources[job.source][0] + "の取り込み中。 " + importProgress(job);
+          showStatus("import-status", message);
+          const headers = !file && source ? { "x-import-format": source } : undefined;
+          job = await request("/api/imports/" + job.id + "/run", { method: "POST", headers });
+          source = null;
+          if (job.state === "processing" && !importPaused) {
+            await new Promise((resolve) => setTimeout(resolve, 1500));
+          }
+        } while (!importPaused && ["queued", "processing"].includes(job.state));
+        const prefix = importPaused && job.state !== "complete" ? "一時停止しました。 " : "";
+        showStatus("import-status", prefix + importProgress(job), job.state === "failed");
+      } catch (error) {
+        showStatus("import-status", error.message, true);
+      } finally {
+        importRunning = false;
+        element("import-upload").disabled = false;
+        element("import-source").disabled = false;
+        element("import-pause").hidden = true;
+        await refreshImportJobs().catch((error) => showStatus("import-status", error.message, true));
+      }
+    }
+
+    // 一覧では状態を表示し、開いたときだけ添付とチェック項目を取得する。
+    function importedDetails(match) {
+      const details = document.createElement("details");
+      details.className = "import-detail";
+      const summary = document.createElement("summary");
+      const info = match.keep ?? match.sourceNote;
+      summary.textContent = match.keep
+        ? ["Google Keep", info.isPinned && "ピン留め", info.isArchived && "アーカイブ", ...info.labels].filter(Boolean).join(" · ")
+        : [importSources[info.source][0], ...(info.hierarchy ?? []), ...(info.tags ?? [])].join(" · ");
+      const content = document.createElement("div");
+      details.append(summary, content);
+      details.addEventListener("toggle", async () => {
+        if (!details.open || content.dataset.loaded) return;
+        content.dataset.loaded = "true";
+        try {
+          const view = await request("/api/files/" + match.id);
+          const note = view.keep ?? view.sourceNote;
+          const dates = document.createElement("p");
+          const format = (value) => new Date(value).toLocaleString("ja-JP");
+          const created = view.keep ? note.createdTimestampUsec / 1000 : note.createdAt;
+          const updated = view.keep ? note.userEditedTimestampUsec / 1000 : note.updatedAt;
+          dates.textContent = [created && "作成 " + format(created), updated && "更新 " + format(updated)]
+            .filter(Boolean).join("　");
+          content.replaceChildren(dates);
+          if (note.path) {
+            const path = document.createElement("p");
+            path.textContent = note.path;
+            content.append(path);
+          }
+          if (note.textAvailable === false || note.warningCount || note.missingAttachments?.length) {
+            const notice = document.createElement("p");
+            notice.textContent = [
+              note.textAvailable === false && "検索用の文字を取得できませんでした。",
+              note.warningCount && `セクションの読み取り時に${note.warningCount}件の警告がありました。`,
+              note.missingAttachments?.length && `元セクションから取得できない添付　${note.missingAttachments.join("、")}`,
+            ].filter(Boolean).join(" ");
+            content.append(notice);
+          }
+          for (const { text, isChecked } of note.checklist ?? []) {
+            const item = document.createElement("p");
+            item.textContent = (isChecked ? "☑ " : "☐ ") + text;
+            content.append(item);
+          }
+          for (const attachment of note.attachments) {
+            if (!attachment.downloadUrl) continue;
+            const link = document.createElement("a");
+            link.className = "download";
+            link.textContent = attachment.fileName;
+            setupDownload(link, attachment);
+            content.append(link);
+          }
+          if (note.sourceFile?.downloadUrl) {
+            const link = document.createElement("a");
+            link.className = "download";
+            link.textContent = "OneNoteの元セクションをダウンロード";
+            setupDownload(link, note.sourceFile);
+            content.append(link);
+          }
+        } catch (error) {
+          content.textContent = error.message;
+          delete content.dataset.loaded;
+        }
+      });
+      return details;
+    }
+
+    // 選ばれた登録方式の入力欄と操作だけを有効にする。
+    function setMode(next) {
+      mode = next;
+      const text = mode === "text";
+      element("text-mode").setAttribute("aria-pressed", String(text));
+      element("file-mode").setAttribute("aria-pressed", String(!text));
+      element("text-fields").hidden = !text;
+      element("file-fields").hidden = text;
+      element("title").disabled = !text;
+      element("body").disabled = !text;
+      element("file").disabled = text;
+      element("sample").hidden = !text;
+      showStatus("register-status", "");
+    }
+
+    // 期限切れの場合でも原本の参照リンクを更新できるようにする。
+    function setupDownload(link, result) {
+      link.href = result.downloadUrl;
+      link.download = result.fileName;
+      link.onclick = async (event) => {
+        if (Date.parse(result.expiresAt) > Date.now()) return;
+        event.preventDefault();
+        try {
+          const fresh = await request("/api/files/" + result.id);
+          setupDownload(link, fresh);
+          window.location.assign(fresh.downloadUrl);
+        } catch (error) {
+          const inReceipt = link.id === "receipt-download";
+          showStatus(inReceipt ? "register-status" : "search-status", error.message, true);
+        }
+      };
+    }
+
+    // 登録した原本と索引化の進み具合を表示する。
+    function showReceipt(value) {
+      receipt = value;
+      element("receipt").hidden = false;
+      element("receipt-name").textContent = value.fileName;
+      element("receipt-state").textContent = stateLabels[value.indexStatus] ?? "索引の状態を取得できません";
+      const semanticState = element("semantic-state");
+      semanticState.hidden = !value.semanticStatus;
+      semanticState.textContent = value.semanticStatus
+        ? "意味検索　" + (stateLabels[value.semanticStatus] ?? "索引の状態を取得できません") : "";
+      element("retry").hidden = !retryable.has(value.indexStatus) && !retryable.has(value.semanticStatus);
+      setupDownload(element("receipt-download"), value);
+    }
+
+    // 部分一致と意味検索のいずれかの索引が処理中かを判定する。
+    function indexing(value) {
+      return waiting.has(value.indexStatus) || waiting.has(value.semanticStatus);
+    }
+
+    // 実行中の索引化をポーリングし、別の登録に表示が切り替わったら終了する。
+    async function monitorIndex(value) {
+      for (let attempt = 0; attempt < 24 && indexing(value); attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 350));
+        if (receipt?.id !== value.id) return;
+        const status = await request("/api/files/" + value.id + "/index");
+        if (receipt?.id !== value.id) return;
+        value = { ...value, ...status };
+        showReceipt(value);
+      }
+      if (indexing(value)) {
+        showStatus("register-status", "索引化を待っています。「索引化を再確認」で状態を確認できます。");
+        element("retry").textContent = "索引化を再確認";
+        element("retry").hidden = false;
+      }
+    }
+
+    // テキストとファイルを同じAPIへ送る。
+    async function register(event) {
+      event.preventDefault();
+      const text = mode === "text";
+      const content = text ? element("body").value : element("file").files[0];
+      if (!content || (text && !content.trim())) {
+        showStatus("register-status", text ? "本文を入力してください。" : "ファイルを選択してください。", true);
+        return;
+      }
+      const suppliedName = text ? element("title").value.trim() : content.name;
+      const name = text && suppliedName && !suppliedName.includes(".")
+        ? suppliedName + ".txt" : suppliedName || "メモ.txt";
+      const button = element("save");
+      if (button.disabled) return;
+      button.disabled = true;
+      showStatus("register-status", "原本を保存しています…");
+      try {
+        const result = await request("/api/files", {
+          method: "POST",
+          headers: {
+            "content-type": text ? "text/plain; charset=utf-8" : content.type || "application/octet-stream",
+            "x-file-name": encodeURIComponent(name),
+          },
+          body: content,
+        });
+        showReceipt(result);
+        showStatus("register-status", "原本を保存しました。");
+        element("retry").textContent = "索引化を再試行";
+        await monitorIndex(result);
+      } catch (error) {
+        showStatus("register-status", error.message, true);
+      } finally {
+        button.disabled = false;
+      }
+    }
+
+    // 検索結果に本文の抜粋と原本リンクを表示する。
+    async function search(event) {
+      event.preventDefault();
+      const query = element("query").value.trim();
+      const results = element("results");
+      const button = element("search-button");
+      if (button.disabled) return;
+      results.replaceChildren();
+      if (!query) {
+        showStatus("search-status", "検索語を入力してください。", true);
+        return;
+      }
+      button.disabled = true;
+      showStatus("search-status", "検索しています…");
+      try {
+        const { results: matches, semanticUnavailable } = await request("/api/search", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ query, mode: semanticEnabled ? element("search-mode").value : "text" }),
+        });
+        const message = matches.length ? matches.length + "件見つかりました。" : "一致する資料がありません。";
+        showStatus("search-status", semanticUnavailable ? message + " 意味検索は利用できず、部分一致のみの結果です。" : message,
+          semanticUnavailable);
+        for (const match of matches) {
+          const row = document.createElement("li");
+          row.className = "result";
+          const title = document.createElement("h3");
+          title.textContent = match.sourceNote?.title || match.fileName;
+          const excerpt = document.createElement("p");
+          excerpt.className = "excerpt";
+          const timeRange = match.matchType ? `${match.startSeconds}〜${match.endSeconds}秒　` : "";
+          const location = match.location;
+          const reference = location?.page ? `PDF ${location.page}ページ　`
+            : location?.sheetName ? `${location.sheetName} シート ${location.cellRange}　` : "";
+          excerpt.textContent = timeRange + reference + match.excerpt;
+          const actions = document.createElement("div");
+          actions.className = "row";
+          const download = document.createElement("a");
+          download.className = "download";
+          download.textContent = ["evernote", "onenote"].includes(match.sourceNote?.source)
+            ? "検索用テキストをダウンロード" : "原本をダウンロード";
+          setupDownload(download, match);
+          actions.append(download);
+          row.append(title, excerpt, actions);
+          if (match.keep || match.sourceNote) row.append(importedDetails(match));
+          results.append(row);
+        }
+      } catch (error) {
+        showStatus("search-status", error.message, true);
+      } finally {
+        button.disabled = false;
+      }
+    }
+
+    element("text-mode").addEventListener("click", () => setMode("text"));
+    element("file-mode").addEventListener("click", () => setMode("file"));
+    element("sample").addEventListener("click", () => {
+      element("title").value = "会議メモ.txt";
+      element("body").value = "来週の会議の議事録を整理し、資料の確認を行います。";
+      element("body").focus();
+    });
+    element("register").addEventListener("submit", register);
+    element("search").addEventListener("submit", search);
+    element("import-form").addEventListener("submit", (event) => {
+      event.preventDefault();
+      const file = element("import-file").files[0];
+      if (file) runImportJob(null, file, element("import-source").value);
+    });
+    element("import-source").addEventListener("change", (event) => {
+      const [, label, accept] = importSources[event.target.value];
+      element("import-file-label").textContent = label;
+      element("import-file").accept = accept;
+      element("import-file").value = "";
+    });
+    element("import-pause").addEventListener("click", () => {
+      importPaused = true;
+      element("import-pause").disabled = true;
+    });
+    refreshImportJobs().catch((error) => showStatus("import-status", error.message, true));
+    element("retry").addEventListener("click", async () => {
+      if (!receipt || element("retry").disabled) return;
+      const current = receipt;
+      const button = element("retry");
+      button.disabled = true;
+      try {
+        const state = await request("/api/files/" + current.id + "/index", { method: "POST" });
+        if (receipt?.id !== current.id) return;
+        button.textContent = "索引化を再試行";
+        showReceipt({ ...current, ...state });
+        await monitorIndex(receipt);
+      } catch (error) {
+        showStatus("register-status", error.message, true);
+      } finally {
+        button.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>

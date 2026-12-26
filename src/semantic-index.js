@@ -1,0 +1,224 @@
+import { documentKind, extractDocument } from "./document-index.js";
+import { readImportedSections } from "./imported-notes.js";
+import { RequestError } from "./originals.js";
+import { embedTimedMedia, timedMediaEnabled } from "./media-index.js";
+import { extractText } from "./text-index.js";
+import { embedImage, embedText, semanticEnabled } from "./workers-ai.js";
+
+// 推論の入力量を抑えつつ、文脈が区切りをまたぐ場合に備える。
+const PASSAGE_SIZE = 1200;
+const DOCUMENT_PASSAGE_SIZE = 600;
+const PASSAGE_OVERLAP = 160;
+const BATCH_SIZE = 12;
+const JOB_LEASE_MS = 5 * 60 * 1000;
+const PAGE_SIZE = 128;
+const RESULT_LIMIT = 10;
+// 日本語の架空サンプルで関連資料と無関係な資料を比べて決めた初期値。
+const MIN_SIMILARITY = { text: 0.68, image: 0.64, speech: 0.72, scene: 0.66 };
+// 直接推論に渡す画像形式。MIME不明の場合は拡張子を使う。
+const IMAGE_MIME_TYPES = new Map([
+  ["png", "image/png"], ["jpg", "image/jpeg"], ["jpeg", "image/jpeg"], ["webp", "image/webp"],
+]);
+
+// 設定を有効にした環境だけ、意味索引の状態を返す。
+export async function semanticIndexStatus(env, id) {
+  if (!semanticEnabled(env)) return "disabled";
+  try {
+    const row = await env.DB.prepare("SELECT state FROM semantic_index WHERE original_id = ?")
+      .bind(id).first();
+    return row?.state ?? "not_indexed";
+  } catch {
+    return "unavailable";
+  }
+}
+
+// 原本の保存後に意味索引を作り、失敗時は最後の保存済み断片から再開する。
+export async function scheduleSemanticIndex(env, context, object) {
+  if (!semanticEnabled(env)) return "disabled";
+  const id = object.key;
+  try {
+    await env.DB.prepare(`
+      INSERT INTO semantic_index (original_id, state, updated_at) VALUES (?, 'pending', ?)
+      ON CONFLICT (original_id) DO UPDATE SET state = 'pending', updated_at = excluded.updated_at
+      WHERE semantic_index.state = 'failed' OR (semantic_index.state = 'skipped' AND ? = 1)
+    `).bind(id, Date.now(), Number(Boolean(
+      imageMimeType(object) || timedMediaEnabled(env, object) || documentKind(env, object) || object.customMetadata?.searchTextKey,
+    ))).run();
+  } catch {
+    return "unavailable";
+  }
+  const state = await semanticIndexStatus(env, id);
+  if (state === "pending" || state === "processing") {
+    context.waitUntil(indexSemanticOriginal(env, id).catch(() => {
+      console.error("意味索引の処理状態を保存できませんでした。");
+    }));
+  }
+  return state;
+}
+
+// 原本単位で排他し、成功したバッチの進み具合をD1に記録する。
+async function indexSemanticOriginal(env, id) {
+  const db = env.DB;
+  const time = Date.now();
+  const token = crypto.randomUUID();
+  const job = await db.prepare(`
+    UPDATE semantic_index SET state = 'processing', updated_at = ?, run_token = ?
+    WHERE original_id = ? AND (
+      state IN ('pending', 'failed') OR (state = 'processing' AND updated_at <= ?)
+    )
+    RETURNING next_position
+  `).bind(time, token, id, time - JOB_LEASE_MS).first();
+  if (!job) return;
+
+  try {
+    const object = await env.ORIGINALS.get(id);
+    if (!object) throw new Error("原本がありません。");
+    const mimeType = imageMimeType(object);
+    if (mimeType) {
+      if (job.next_position === 0) {
+        const vector = await embedImage(env, object, mimeType);
+        if (!await storeBatch(db, id, token, 0, [{ text: "画像の内容", embedding: vector, modality: "image" }])) return;
+      } else {
+        await object.body.cancel();
+      }
+      await finishJob(db, id, token, "indexed");
+      return;
+    }
+    if (timedMediaEnabled(env, object)) {
+      if (job.next_position === 0) {
+        const matches = await embedTimedMedia(env, object);
+        if (matches.length && !await storeBatch(db, id, token, 0, matches)) return;
+        await finishJob(db, id, token, matches.length ? "indexed" : "skipped");
+      } else {
+        await object.body.cancel();
+        await finishJob(db, id, token, "indexed");
+      }
+      return;
+    }
+    const kind = documentKind(env, object);
+    const derived = await readImportedSections(env, object);
+    if (derived) await object.body.cancel();
+    const sections = derived ?? (kind ? await extractDocument(env, object, kind) : [{ text: await extractText(object) }]);
+    const passages = sections.flatMap(({ text, location }) => text
+      ? splitPassages(text, location ? DOCUMENT_PASSAGE_SIZE : PASSAGE_SIZE).map((piece) => ({ text: piece, location }))
+      : []);
+    for (let position = job.next_position; position < passages.length; position += BATCH_SIZE) {
+      const batch = passages.slice(position, position + BATCH_SIZE);
+      const title = object.customMetadata?.fileName || "none";
+      const vectors = await embedText(env, batch.map(({ text, location }) => {
+        const sectionTitle = location?.sheetName ? title + " / " + location.sheetName : title;
+        return "title: " + sectionTitle + " | text: " + text;
+      }));
+      const matches = batch.map((passage, index) => ({ ...passage, embedding: vectors[index], modality: "text" }));
+      if (!await storeBatch(db, id, token, position, matches)) return;
+    }
+    await finishJob(db, id, token, passages.length ? "indexed" : "skipped");
+  } catch (error) {
+    await finishJob(db, id, token, "failed");
+    if (error instanceof RequestError) console.warn(error.message);
+  }
+}
+
+// 同じ処理の所有権が残っている場合だけ、断片と進捗を一緒に保存する。
+async function storeBatch(db, id, token, offset, passages) {
+  const insert = db.prepare(`
+    INSERT INTO semantic_passages (
+      original_id, position, excerpt, embedding, modality, start_seconds, end_seconds, document_location
+    )
+    SELECT ?, ?, ?, ?, ?, ?, ?, ?
+    WHERE EXISTS (SELECT 1 FROM semantic_index WHERE original_id = ? AND run_token = ?)
+    ON CONFLICT (original_id, position) DO UPDATE SET
+      excerpt = excluded.excerpt, embedding = excluded.embedding, modality = excluded.modality,
+      start_seconds = excluded.start_seconds, end_seconds = excluded.end_seconds,
+      document_location = excluded.document_location
+  `);
+  const statements = passages.map(({ text, embedding, modality, start = null, end = null, location }, index) => insert.bind(
+    id, offset + index, location ? text : Array.from(text).slice(0, 240).join(""), JSON.stringify(embedding),
+    modality, start, end, location ? JSON.stringify(location) : null, id, token,
+  ));
+  statements.push(db.prepare(`
+    UPDATE semantic_index SET next_position = ?, updated_at = ?
+    WHERE original_id = ? AND run_token = ?
+  `).bind(offset + passages.length, Date.now(), id, token));
+  const results = await db.batch(statements);
+  return results.at(-1).meta.changes > 0;
+}
+
+// 原本に記録された形式から画像のデータURIに使うMIMEを選ぶ。
+function imageMimeType(object) {
+  const { fileName = "", mimeType = "" } = object.customMetadata ?? {};
+  if (mimeType === "application/octet-stream") {
+    return IMAGE_MIME_TYPES.get(/\.([^.]+)$/.exec(fileName.toLowerCase())?.[1]);
+  }
+  if (mimeType === "image/png" || mimeType === "image/jpeg" || mimeType === "image/webp") return mimeType;
+}
+
+// 取得済みの断片は残し、次に索引化する位置を保持する。
+async function finishJob(db, id, token, state) {
+  await db.prepare(`
+    UPDATE semantic_index SET state = ?, updated_at = ?, run_token = NULL
+    WHERE original_id = ? AND run_token = ?
+  `).bind(state, Date.now(), id, token).run();
+}
+
+// 文字を壊さず、短いテキスト断片を作る。
+function splitPassages(text, passageSize) {
+  const passages = [];
+  for (let start = 0; start < text.length;) {
+    let end = Math.min(start + passageSize, text.length);
+    if (isLowSurrogate(text.charCodeAt(end))) end -= 1;
+    const piece = text.slice(start, end).trim();
+    if (piece) passages.push(piece);
+    if (end === text.length) break;
+    start = end - PASSAGE_OVERLAP;
+    if (isLowSurrogate(text.charCodeAt(start))) start -= 1;
+  }
+  return passages;
+}
+
+// 分割位置に下位サロゲートが来たときは境界を一文字戻す。
+function isLowSurrogate(value) {
+  return value >= 0xdc00 && value <= 0xdfff;
+}
+
+// 意味索引が完了した原本を、各原本で最も近い断片の類似度順に返す。
+export async function findSemanticOriginals(env, query) {
+  const [searchVector] = await embedText(env, ["task: search result | query: " + query]);
+  const best = new Map();
+  let lastId = "";
+  let lastPosition = -1;
+  const page = env.DB.prepare(`
+    SELECT passage.original_id AS id, passage.position, passage.excerpt, passage.embedding, passage.modality,
+      passage.start_seconds AS startSeconds, passage.end_seconds AS endSeconds, passage.document_location
+    FROM semantic_passages AS passage
+    JOIN semantic_index AS state ON state.original_id = passage.original_id
+    WHERE state.state = 'indexed'
+      AND (passage.original_id, passage.position) > (?, ?)
+    ORDER BY passage.original_id, passage.position
+    LIMIT ?
+  `);
+  while (true) {
+    const { results } = await page.bind(lastId, lastPosition, PAGE_SIZE).all();
+    for (const { id, position, excerpt, embedding, modality, startSeconds, endSeconds, document_location } of results) {
+      const score = cosine(searchVector, JSON.parse(embedding));
+      const matchType = startSeconds === null ? null : modality === "text" ? "speech" : "scene";
+      if (score >= MIN_SIMILARITY[matchType ?? modality] && (!best.has(id) || score > best.get(id).score)) {
+        const timing = matchType ? { startSeconds, endSeconds, matchType } : {};
+        const reference = document_location ? { location: JSON.parse(document_location) } : {};
+        best.set(id, { id, excerpt, score, ...timing, ...reference });
+      }
+      lastId = id;
+      lastPosition = position;
+    }
+    if (results.length < PAGE_SIZE) break;
+  }
+  return Array.from(best.values())
+    .sort((first, second) => second.score - first.score || first.id.localeCompare(second.id))
+    .slice(0, RESULT_LIMIT);
+}
+
+// 正規化済みのベクトル同士のコサイン類似度。
+function cosine(first, second) {
+  if (first.length !== second.length) return -1;
+  return first.reduce((sum, value, index) => sum + value * second[index], 0);
+}

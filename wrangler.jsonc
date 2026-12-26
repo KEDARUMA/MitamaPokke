@@ -1,0 +1,19 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "oboyucho",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-22",
+  "rules": [
+    { "type": "Text", "globs": ["**/*.html"], "fallthrough": true }
+  ],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "oboyucho-local",
+      "database_id": "00000000-0000-4000-8000-000000000000"
+    }
+  ],
+  "r2_buckets": [
+    { "binding": "ORIGINALS", "bucket_name": "oboyucho-originals" }
+  ]
+}

@@ -1,0 +1,811 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { after, before, test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { Miniflare, convertV4MiniflareOptions } from "miniflare";
+import { build } from "esbuild";
+import { TextReader, Uint8ArrayReader, Uint8ArrayWriter, ZipWriter } from "@zip.js/zip.js/index-native.js";
+
+// テスト専用の固定値。実サービスでは別々のランダム値を使う。
+const token = "test-token-unused-outside-miniflare-001";
+const signingKey = "test-key-unused-outside-miniflare-0002";
+const auth = { authorization: "Bearer " + token };
+
+// 形式の解析に依存せず、バイト列をそのまま保存することを検証する。
+const files = [
+  ["計画.txt", "text/plain"],
+  ["board.png", "image/png"],
+  ["meeting.wav", "audio/wav"],
+  ["demo.mp4", "video/mp4"],
+  ["brief.pdf", "application/pdf"],
+  ["budget.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"],
+];
+
+const base = "https://oboyucho.test";
+const downloads = new Map();
+let outgoingRequests = 0;
+// 本番と同じ方法で依存ライブラリとHTMLをまとめてテストに渡す。
+const workerBundle = await build({
+  entryPoints: ["src/index.js"], bundle: true, write: false, format: "esm", platform: "browser",
+  loader: { ".html": "text" },
+});
+const workerOptions = {
+  modules: [
+    { type: "ESModule", path: "./src/index.js", contents: workerBundle.outputFiles[0].text },
+  ],
+  compatibilityDate: "2026-12-22",
+  r2Buckets: ["ORIGINALS"],
+  d1Databases: ["DB"],
+  bindings: { POC_API_TOKEN: token, DOWNLOAD_SIGNING_KEY: signingKey },
+  outboundService(request) {
+    outgoingRequests += 1;
+    const url = new URL(request.url);
+    if (url.pathname === "/redirect") return Response.redirect("https://example.test/elsewhere");
+    const bytes = downloads.get(url.pathname);
+    return bytes ? new Response(bytes) : new Response(null, { status: 404 });
+  },
+};
+const runtime = new Miniflare(convertV4MiniflareOptions(workerOptions));
+
+// ローカルの各テスト環境に本体と同じマイグレーションを適用する。
+async function migrate(worker) {
+  const db = await worker.getD1Database("DB");
+  for (const file of [
+    "0001_original_index.sql", "0002_semantic_index.sql",
+    "0003_semantic_modality.sql", "0004_semantic_timestamps.sql",
+    "0005_semantic_document_location.sql",
+    "0006_keep_imports.sql",
+    "0007_note_imports.sql",
+    "0008_original_text_pages.sql",
+    "0009_import_source_detection.sql",
+  ]) {
+    const sql = await readFile(new URL("../migrations/" + file, import.meta.url), "utf8");
+    const statements = sql.split(";").map((statement) => statement.trim()).filter(Boolean);
+    await db.batch(statements.map((statement) => db.prepare(statement)));
+  }
+}
+
+before(() => migrate(runtime));
+
+after(() => runtime.dispose());
+
+// Sitesから送られるJSON-RPCをローカルで再現する。
+async function rpc(method, params, headers = auth) {
+  return runtime.dispatchFetch(base + "/mcp", {
+    method: "POST",
+    headers: { ...headers, "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+  });
+}
+
+// 非同期の索引処理が完了するまでローカルAPIで状態を確認する。
+async function waitForIndex(id, expected) {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const response = await runtime.dispatchFetch(base + "/api/files/" + id + "/index", { headers: auth });
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    if (result.indexStatus === expected) return;
+    assert.ok(["pending", "processing"].includes(result.indexStatus), JSON.stringify(result));
+    await delay(20);
+  }
+  assert.fail("索引処理が完了しませんでした。");
+}
+
+test("MCPで6形式の原本を登録し、同じバイト列を取得できる", async () => {
+  const descriptor = await (await rpc("tools/list")).json();
+  assert.deepEqual(descriptor.result.tools[0]._meta["openai/fileParams"], ["file"]);
+  const discovery = await (await rpc("server/discover")).json();
+  assert.ok(discovery.result.supportedVersions.includes("2026-07-28"));
+
+  for (const [index, [fileName, mimeType]] of files.entries()) {
+    const original = Uint8Array.of(0, index, 127, 128, 255);
+    const path = "/sample-" + index;
+    downloads.set(path, original);
+    const file = {
+      file_id: "sample-" + index,
+      download_url: "https://files.oaiusercontent.com" + path,
+      file_name: fileName,
+      mime_type: mimeType,
+    };
+    const params = { name: "register_attachment", arguments: { file } };
+    const result = (await (await rpc("tools/call", params)).json()).result;
+    assert.equal(result.isError, undefined, JSON.stringify(result));
+    const receipt = result.structuredContent;
+    const response = await runtime.dispatchFetch(receipt.downloadUrl);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("content-type"), mimeType);
+    assert.equal(receipt.fileName, fileName);
+    assert.deepEqual(new Uint8Array(await response.arrayBuffer()), original);
+    await waitForIndex(receipt.id, "skipped");
+
+    const callsBeforeRetry = outgoingRequests;
+    const replay = (await (await rpc("tools/call", params)).json()).result.structuredContent;
+    assert.equal(replay.id, receipt.id);
+    assert.equal(outgoingRequests, callsBeforeRetry);
+
+    const refreshed = (await (await rpc("tools/call", {
+      name: "get_original", arguments: { id: receipt.id },
+    })).json()).result.structuredContent;
+    assert.equal(refreshed.id, receipt.id);
+    assert.equal((await runtime.dispatchFetch(refreshed.downloadUrl)).status, 200);
+  }
+});
+
+test("HTTPとMCPのテキストを同じ検索で取得し、分割境界でも重複しない", async () => {
+  const keyword = "ローカル計画ABC";
+  const body = "あ".repeat(128 * 1024 - 3) + keyword + "。" + keyword;
+  const upload = await runtime.dispatchFetch(base + "/api/files", {
+    method: "POST",
+    headers: { ...auth, "content-type": "text/plain; charset=utf-8", "x-file-name": "plan.txt" },
+    body,
+  });
+  assert.equal(upload.status, 201);
+  const source = await upload.json();
+  assert.equal(source.indexStatus, "pending");
+  assert.equal(source.mimeType, "text/plain");
+  await waitForIndex(source.id, "indexed");
+
+  const utf16 = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(keyword, "utf16le")]);
+  downloads.set("/indexed-sample", utf16);
+  const registered = await rpc("tools/call", {
+    name: "register_attachment",
+    arguments: {
+      file: {
+        file_id: "indexed-sample",
+      download_url: "https://sdmntprjapaneast.oaiusercontent.com/indexed-sample",
+        file_name: "sample.md",
+      },
+    },
+  });
+  const { structuredContent: attached } = (await registered.json()).result;
+  assert.ok(attached);
+  await waitForIndex(attached.id, "indexed");
+
+  const search = { name: "search_originals", arguments: { query: "ローカル計画abc" } };
+  const result = (await (await rpc("tools/call", search)).json()).result.structuredContent;
+  assert.equal(result.results.length, 2);
+  assert.deepEqual(new Set(result.results.map((item) => item.id)), new Set([source.id, attached.id]));
+  for (const item of result.results) {
+    assert.ok(item.excerpt.includes(keyword));
+    const download = await runtime.dispatchFetch(item.downloadUrl);
+    assert.equal(download.status, 200);
+    if (item.id === source.id) {
+      assert.equal(await download.text(), body);
+    } else {
+      assert.deepEqual(Buffer.from(await download.arrayBuffer()), utf16);
+    }
+  }
+
+  const apiResult = await runtime.dispatchFetch(base + "/api/search", {
+    method: "POST",
+    headers: { ...auth, "content-type": "application/json" },
+    body: JSON.stringify({ query: "存在しない文字列" }),
+  });
+  assert.equal(apiResult.status, 200);
+  assert.deepEqual(await apiResult.json(), { results: [] });
+  assert.equal((await rpc("tools/call", search, {})).status, 401);
+});
+
+test("索引導入前に登録した原本を再登録せずに索引化できる", async () => {
+  const id = "a".repeat(32);
+  const bucket = await runtime.getR2Bucket("ORIGINALS");
+  await bucket.put(id, "保管済みの原本", {
+    customMetadata: { fileName: "legacy.txt", mimeType: "text/plain" },
+  });
+  const endpoint = base + "/api/files/" + id + "/index";
+  const status = await runtime.dispatchFetch(endpoint, { headers: auth });
+  assert.deepEqual(await status.json(), { id, indexStatus: "not_indexed" });
+
+  const retry = await runtime.dispatchFetch(endpoint, { method: "POST", headers: auth });
+  assert.equal(retry.status, 202);
+  await waitForIndex(id, "indexed");
+});
+
+test("HTTP登録も原本を返し、署名の改変と期限切れを拒否する", async () => {
+  const original = Uint8Array.of(33, 127, 255);
+  const response = await runtime.dispatchFetch(base + "/api/files", {
+    method: "POST",
+    headers: { ...auth, "x-file-name": encodeURIComponent("未対応.dat") },
+    body: original,
+  });
+  assert.equal(response.status, 201);
+  const receipt = await response.json();
+  const download = await runtime.dispatchFetch(receipt.downloadUrl);
+  assert.deepEqual(new Uint8Array(await download.arrayBuffer()), original);
+  assert.match(download.headers.get("content-disposition"), /^attachment;/);
+
+  const tampered = new URL(receipt.downloadUrl);
+  tampered.searchParams.set("signature", "0".repeat(64));
+  assert.equal((await runtime.dispatchFetch(tampered)).status, 403);
+  const expired = new URL(receipt.downloadUrl);
+  expired.searchParams.set("expires", "1");
+  assert.equal((await runtime.dispatchFetch(expired)).status, 403);
+});
+
+test("無認証、未許可ホスト、リダイレクト、上限超過を拒否する", async () => {
+  const tool = (download_url) => ({
+    name: "register_attachment", arguments: { file: { file_id: "blocked", download_url } },
+  });
+  assert.equal((await rpc("tools/call", tool("https://example.test/file"), {})).status, 401);
+  const callsBeforeBlock = outgoingRequests;
+  const untrusted = await rpc("tools/call", tool("https://example.test/file"));
+  assert.equal((await untrusted.json()).result.isError, true);
+  assert.equal(outgoingRequests, callsBeforeBlock);
+  const redirect = await rpc("tools/call", tool("https://files.oaiusercontent.com/redirect"));
+  assert.equal((await redirect.json()).result.isError, true);
+  assert.equal(outgoingRequests, callsBeforeBlock + 1);
+
+  const tooLarge = await runtime.dispatchFetch(base + "/api/files", {
+    method: "POST", headers: auth, body: new Uint8Array(8 * 1024 * 1024 + 1),
+  });
+  assert.equal(tooLarge.status, 413);
+});
+
+test("Workers AIのテキスト埋め込みで言い換えを検索し、部分一致は推論なしで使える", async () => {
+  const account = "1".repeat(32);
+  const calls = [];
+  let failInference = false;
+  const worker = new Miniflare(convertV4MiniflareOptions({
+    ...workerOptions,
+    bindings: { ...workerOptions.bindings, WORKERS_AI_ACCOUNT_ID: account, WORKERS_AI_API_TOKEN: "local-test-token" },
+    async outboundService(request) {
+      const url = new URL(request.url);
+      assert.equal(url.origin, "https://api.cloudflare.com");
+      assert.equal(url.pathname, "/client/v4/accounts/" + account + "/ai/run/@cf/google/embeddinggemma-2");
+      assert.equal(request.headers.get("authorization"), "Bearer local-test-token");
+      const { input, messages, dimensions } = await request.json();
+      assert.equal(dimensions, 256);
+      calls.push(...(input ?? messages));
+      if (failInference) return Response.json({ success: false }, { status: 503 });
+      const data = (input ?? messages).map((value, index) => {
+        const embedding = Array(256).fill(0);
+        if (Array.isArray(value)) {
+          assert.deepEqual(value, [{
+            role: "user",
+            content: [{ type: "image_url", image_url: { url: "data:image/png;base64,AQID" } }],
+          }]);
+          embedding[0] = 0.96;
+          embedding[1] = 0.28;
+        } else if (value.includes("議事録") || value.includes("打ち合わせ")) embedding[0] = 3;
+        else {
+          embedding[0] = 0.62;
+          embedding[1] = Math.sqrt(1 - 0.62 ** 2);
+        }
+        return { index, embedding };
+      });
+      return Response.json({ success: true, result: { data } });
+    },
+  }));
+  try {
+    await migrate(worker);
+    const ids = [];
+    for (const body of ["会議の議事録をまとめました。", "鉄道の切符を購入しました。"]) {
+      const upload = await worker.dispatchFetch(base + "/api/files", {
+        method: "POST", headers: { ...auth, "content-type": "text/plain" }, body,
+      });
+      assert.equal(upload.status, 201);
+      ids.push((await upload.json()).id);
+    }
+    const image = await worker.dispatchFetch(base + "/api/files", {
+      method: "POST", headers: { ...auth, "content-type": "image/png" },
+      body: Uint8Array.of(1, 2, 3),
+    });
+    assert.equal(image.status, 201);
+    ids.push((await image.json()).id);
+    for (const id of ids) {
+      let status;
+      for (let attempt = 0; attempt < 100; attempt += 1) {
+        const response = await worker.dispatchFetch(base + "/api/files/" + id + "/index", { headers: auth });
+        status = (await response.json()).semanticStatus;
+        if (status === "indexed") break;
+        assert.ok(["pending", "processing"].includes(status), status);
+        await delay(20);
+      }
+      assert.equal(status, "indexed");
+    }
+    const search = (query, mode) => worker.dispatchFetch(base + "/api/search", {
+      method: "POST", headers: { ...auth, "content-type": "application/json" },
+      body: JSON.stringify({ query, mode }),
+    });
+    const callsBeforeExact = calls.length;
+    const exact = await search("打ち合わせの記録", "text");
+    assert.deepEqual(await exact.json(), { results: [] });
+    assert.equal(calls.length, callsBeforeExact);
+
+    const semantic = await search("打ち合わせの記録", "semantic");
+    assert.equal(semantic.status, 200);
+    const { results } = await semantic.json();
+    assert.deepEqual(results.map((item) => item.id), [ids[0], ids[2]]);
+    assert.equal(results[0].excerpt, "会議の議事録をまとめました。");
+    assert.equal(results[1].mimeType, "image/png");
+    assert.equal(calls.at(-1), "task: search result | query: 打ち合わせの記録");
+
+    const mcp = await worker.dispatchFetch(base + "/mcp", {
+      method: "POST", headers: { ...auth, "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "search_originals", arguments: { query: "打ち合わせの記録" } },
+      }),
+    });
+    assert.equal(mcp.status, 200);
+    const toolResult = (await mcp.json()).result.structuredContent;
+    assert.deepEqual(toolResult.results.map((item) => item.id), [ids[0], ids[2]]);
+
+    failInference = true;
+    const hybrid = await search("議事録", "hybrid");
+    assert.equal(hybrid.status, 200);
+    const fallback = await hybrid.json();
+    assert.equal(fallback.semanticUnavailable, true);
+    assert.deepEqual(fallback.results.map((item) => item.id), [ids[0]]);
+  } finally {
+    await worker.dispose();
+  }
+});
+
+test("動画の発言と映像を別々に検索し、該当区間と原本を返す", async () => {
+  const mediaToken = "local-media-test-token-".padEnd(32, "0");
+  const worker = new Miniflare(convertV4MiniflareOptions({
+    ...workerOptions,
+    bindings: {
+      ...workerOptions.bindings,
+      WORKERS_AI_ACCOUNT_ID: "1".repeat(32),
+      WORKERS_AI_API_TOKEN: "local-test-token",
+      MEDIA_API_TOKEN: mediaToken,
+    },
+    async outboundService(request) {
+      const url = new URL(request.url);
+      if (url.origin === "http://127.0.0.1:8793") {
+        assert.equal(url.pathname, "/prepare");
+        assert.equal(request.headers.get("authorization"), "Bearer " + mediaToken);
+        assert.deepEqual(new Uint8Array(await request.arrayBuffer()), Uint8Array.of(1, 2, 3));
+        return Response.json({ wav: "BAUG", clips: [{ start: 4, end: 8, data: "BwgJ" }] });
+      }
+      assert.equal(url.origin, "https://api.cloudflare.com");
+      const body = await request.json();
+      if (url.pathname.endsWith("/@cf/openai/whisper-large-v3-turbo")) {
+        assert.deepEqual(body, { audio: "BAUG", vad_filter: true });
+        return Response.json({ success: true, result: { segments: [{ start: 1.25, end: 3.5, text: "会議の予定です。" }] } });
+      }
+      assert.ok(url.pathname.endsWith("/@cf/google/embeddinggemma-2"));
+      const values = body.input ?? body.messages;
+      const data = values.map((value, index) => {
+        if (Array.isArray(value)) {
+          assert.deepEqual(value, [{ role: "user", content: [{
+            type: "video_url", video_url: { url: "data:video/mp4;base64,BwgJ" },
+          }] }]);
+        }
+        const embedding = Array(256).fill(0);
+        embedding[Array.isArray(value) || value.includes("赤い傘") ? 1 : 0] = 1;
+        return { index, embedding };
+      });
+      return Response.json({ success: true, result: { data } });
+    },
+  }));
+  try {
+    await migrate(worker);
+    const upload = await worker.dispatchFetch(base + "/api/files", {
+      method: "POST", headers: { ...auth, "content-type": "video/mp4" }, body: Uint8Array.of(1, 2, 3),
+    });
+    assert.equal(upload.status, 201);
+    const { id } = await upload.json();
+    let status;
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      const response = await worker.dispatchFetch(base + "/api/files/" + id + "/index", { headers: auth });
+      status = (await response.json()).semanticStatus;
+      if (status === "indexed") break;
+      assert.ok(["pending", "processing"].includes(status), status);
+      await delay(20);
+    }
+    assert.equal(status, "indexed");
+    for (const [query, matchType, startSeconds, endSeconds] of [
+      ["打ち合わせ", "speech", 1.25, 3.5],
+      ["赤い傘", "scene", 4, 8],
+    ]) {
+      const response = await worker.dispatchFetch(base + "/mcp", {
+        method: "POST", headers: { ...auth, "content-type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0", id: 1, method: "tools/call",
+          params: { name: "search_originals", arguments: { query, mode: "semantic" } },
+        }),
+      });
+      const { results } = (await response.json()).result.structuredContent;
+      assert.equal(results.length, 1);
+      const [match] = results;
+      assert.deepEqual([match.id, match.matchType, match.startSeconds, match.endSeconds],
+        [id, matchType, startSeconds, endSeconds]);
+      const original = await worker.dispatchFetch(match.downloadUrl);
+      assert.equal(original.status, 200);
+      assert.deepEqual(new Uint8Array(await original.arrayBuffer()), Uint8Array.of(1, 2, 3));
+    }
+  } finally {
+    await worker.dispose();
+  }
+});
+
+test("PDFとExcelを横断検索し、ページとセル範囲を返す", async () => {
+  const documentToken = "local-document-test-token-".padEnd(32, "0");
+  const pdfMime = "application/pdf";
+  const xlsxMime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+  const worker = new Miniflare(convertV4MiniflareOptions({
+    ...workerOptions,
+    bindings: {
+      ...workerOptions.bindings,
+      WORKERS_AI_ACCOUNT_ID: "1".repeat(32),
+      WORKERS_AI_API_TOKEN: "local-test-token",
+      DOCUMENT_API_TOKEN: documentToken,
+    },
+    async outboundService(request) {
+      const url = new URL(request.url);
+      if (url.origin === "http://127.0.0.1:8794") {
+        assert.equal(request.headers.get("authorization"), "Bearer " + documentToken);
+        assert.equal(await request.text(), "test original");
+        if (url.pathname === "/extract/pdf") return Response.json([
+          { text: "受付用品", location: { page: 1 } },
+          { text: "音響機材レンタル費は税込132,000円です。", location: { page: 2 } },
+        ]);
+        assert.equal(url.pathname, "/extract/xlsx");
+        return Response.json([
+          { text: "項目: 音響機材レンタル | 税込予算額（円）: 100000", location: { sheetName: "展示会予算", cellRange: "A3:C3" } },
+        ]);
+      }
+      assert.equal(url.origin, "https://api.cloudflare.com");
+      const { input } = await request.json();
+      return Response.json({ success: true, result: { data: input.map((text, index) => {
+        const embedding = Array(256).fill(0);
+        embedding[text.includes("受付用品") ? 1 : 0] = 1;
+        return { index, embedding };
+      }) } });
+    },
+  }));
+  try {
+    await migrate(worker);
+    for (const [fileName, mimeType] of [["estimate.pdf", pdfMime], ["budget.xlsx", xlsxMime]]) {
+      const upload = await worker.dispatchFetch(base + "/api/files", {
+        method: "POST", headers: { ...auth, "content-type": mimeType, "x-file-name": fileName }, body: "test original",
+      });
+      assert.equal(upload.status, 201);
+      const { id } = await upload.json();
+      let state;
+      for (let attempt = 0; attempt < 100; attempt += 1) {
+        const response = await worker.dispatchFetch(base + "/api/files/" + id + "/index", { headers: auth });
+        state = (await response.json()).semanticStatus;
+        if (state === "indexed") break;
+        assert.ok(["pending", "processing"].includes(state), state);
+        await delay(20);
+      }
+      assert.equal(state, "indexed");
+    }
+    const response = await worker.dispatchFetch(base + "/mcp", {
+      method: "POST", headers: { ...auth, "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0", id: 1, method: "tools/call",
+        params: { name: "search_originals", arguments: { query: "音響機材の費用" } },
+      }),
+    });
+    const { results } = (await response.json()).result.structuredContent;
+    results.sort((a, b) => a.fileName.localeCompare(b.fileName));
+    assert.deepEqual(results.map(({ fileName, location }) => [fileName, location]), [
+      ["budget.xlsx", { sheetName: "展示会予算", cellRange: "A3:C3" }],
+      ["estimate.pdf", { page: 2 }],
+    ]);
+    for (const row of results) {
+      const original = await worker.dispatchFetch(row.downloadUrl);
+      assert.equal(original.status, 200);
+      assert.equal(await original.text(), "test original");
+    }
+  } finally {
+    await worker.dispose();
+  }
+});
+
+test("保存したKeep ZIPから再開し、添付とメモの状態を引き継いで重複を防ぐ", async () => {
+  const zip = new ZipWriter(new Uint8ArrayWriter(), { useWebWorkers: false });
+  const root = "Takeout/Keep/";
+  const note = {
+    title: "青空展示会の備品", textContent: "予備のワイヤレス受信機は備品庫に保管。",
+    createdTimestampUsec: 1770000000123456, userEditedTimestampUsec: 1770000000654321,
+    isPinned: true, isArchived: true, isTrashed: false,
+    labels: [{ name: "会場準備" }],
+    listContent: [{ text: "受信機を手配", isChecked: true }, { text: "電池を確認", isChecked: false }],
+    attachments: [{ filePath: "fixture.txt", mimetype: "text/plain" }],
+  };
+  await zip.add(root + "01.json", new TextReader(JSON.stringify(note)));
+  await zip.add(root + "fixture.txt", new TextReader("添付の原本データ"));
+  for (let index = 2; index <= 5; index += 1) {
+    await zip.add(root + "0" + index + ".json", new TextReader(JSON.stringify({
+      ...note, title: "別のメモ " + index, textContent: "備品とは無関係なサンプル", labels: [],
+      listContent: [], attachments: [], isTrashed: index === 3,
+    })));
+  }
+  await zip.add(root + "01.html", new TextReader("<p>同じメモのHTML</p>"));
+  const bytes = await zip.close();
+  const path = base + "/api/keep/imports";
+  assert.equal((await runtime.dispatchFetch(path)).status, 401);
+  const upload = async () => {
+    const response = await runtime.dispatchFetch(path, {
+      method: "POST", headers: { ...auth, "content-type": "application/zip", "x-file-name": "takeout.zip" }, body: bytes,
+    });
+    assert.equal(response.status, 201);
+    return response.json();
+  };
+  const run = async (id) => {
+    const response = await runtime.dispatchFetch(path + "/" + id + "/run", { method: "POST", headers: auth });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const first = await upload();
+  // ZIPの保存直後にプロセスが停止し、完了通知が残らなかった状態を再現する。
+  const db = await runtime.getD1Database("DB");
+  await db.prepare("UPDATE note_imports SET state = 'uploading' WHERE id = ?").bind(first.id).run();
+  const partial = await run(first.id);
+  assert.equal(partial.state, "queued", JSON.stringify(partial));
+  assert.equal(partial.processed, 4);
+  const history = await runtime.dispatchFetch(path, { headers: auth });
+  assert.equal((await history.json()).imports.find(({ id }) => id === first.id).processed, 4);
+  const finished = await run(first.id);
+  assert.deepEqual([finished.state, finished.imported, finished.trashed], ["complete", 4, 1]);
+
+  const second = await upload();
+  await run(second.id);
+  const repeated = await run(second.id);
+  assert.deepEqual([repeated.state, repeated.imported, repeated.duplicates, repeated.trashed], ["complete", 0, 4, 1]);
+  assert.equal((await db.prepare("SELECT count(*) AS count FROM keep_notes").first()).count, 4);
+
+  const search = await rpc("tools/call", { name: "search_originals", arguments: { query: "予備のワイヤレス受信機" } });
+  const { results } = (await search.json()).result.structuredContent;
+  assert.equal(results.length, 1);
+  assert.equal(results[0].keep.isPinned, true);
+  assert.equal(results[0].keep.isArchived, true);
+  const detail = await rpc("tools/call", { name: "get_original", arguments: { id: results[0].id } });
+  const { keep } = (await detail.json()).result.structuredContent;
+  assert.equal(keep.createdTimestampUsec, note.createdTimestampUsec);
+  assert.equal(keep.userEditedTimestampUsec, note.userEditedTimestampUsec);
+  assert.deepEqual(keep.labels, ["会場準備"]);
+  assert.deepEqual(keep.checklist, note.listContent);
+  const attachment = await runtime.dispatchFetch(keep.attachments[0].downloadUrl);
+  assert.equal(await attachment.text(), "添付の原本データ");
+});
+
+// Web画面と同じ形式指定で、取り込みの保存と実行を分ける。
+async function uploadNoteExport(format, fileName, body, worker = runtime) {
+  const response = await worker.dispatchFetch(base + "/api/imports", {
+    method: "POST", headers: { ...auth, "x-import-format": format, "x-file-name": encodeURIComponent(fileName) }, body,
+  });
+  assert.equal(response.status, 201);
+  return response.json();
+}
+
+// アップロードした元ファイルを再送せず、処理位置から実行する。
+async function runNoteExport(id, worker = runtime) {
+  const response = await worker.dispatchFetch(base + "/api/imports/" + id + "/run", { method: "POST", headers: auth });
+  assert.equal(response.status, 200);
+  return response.json();
+}
+
+test("EvernoteのENEXをUTF-8の位置から再開し、日時・タグ・添付を保持する", async () => {
+  const header = '<?xml version="1.0" encoding="UTF-8"?>\n'
+    + '<!DOCTYPE en-export SYSTEM "http://xml.evernote.com/pub/evernote-export4.dtd">\n<en-export>';
+  const notes = Array.from({ length: 5 }, (_, index) => {
+    const last = index === 4;
+    const body = last ? "北館の青いロッカー" : (index === 3 ? "日本語📘".repeat(2900) : "検証メモ");
+    const content = `<en-note><div>${body}</div><en-todo checked="true"/>確認しました</en-note>`;
+    const resource = last
+      ? '<resource><data encoding="base64">AQID</data><mime>image/png</mime>'
+        + '<resource-attributes><file-name>写真.png</file-name></resource-attributes></resource>' : "";
+    return `<note><title>Evernote備品${index}</title><content><![CDATA[${content}]]></content>`
+      + "<created>20250102T030405Z</created><updated>20251224T050607Z</updated><tag>備品</tag>"
+      + resource + "</note>";
+  });
+  const file = header + notes.join("\r\n") + "</en-export>";
+  const first = await uploadNoteExport("evernote", "notebook.enex", file);
+  const partial = await runNoteExport(first.id);
+  assert.deepEqual([partial.state, partial.processed, partial.imported], ["queued", 4, 4], JSON.stringify(partial));
+  const db = await runtime.getD1Database("DB");
+  const stored = await db.prepare("SELECT byte_offset FROM note_imports WHERE id = ?").bind(first.id).first();
+  assert.equal(stored.byte_offset, Buffer.byteLength(header + notes.slice(0, 4).join("\r\n")));
+  const finished = await runNoteExport(first.id);
+  assert.deepEqual([finished.state, finished.processed, finished.imported], ["complete", 5, 5], JSON.stringify(finished));
+  const again = await uploadNoteExport("evernote", "notebook-copy.enex", file);
+  await runNoteExport(again.id);
+  const repeated = await runNoteExport(again.id);
+  assert.deepEqual([repeated.imported, repeated.duplicates], [0, 5]);
+
+  const response = await rpc("tools/call", { name: "search_originals", arguments: { query: "北館の青いロッカー" } });
+  const { results } = (await response.json()).result.structuredContent;
+  assert.equal(results.length, 1);
+  const source = results[0].sourceNote;
+  assert.equal(source.source, "evernote");
+  assert.equal(source.createdAt, "2025-01-02T03:04:05.000Z");
+  assert.equal(source.updatedAt, "2025-12-24T05:06:07.000Z");
+  assert.deepEqual(source.tags, ["備品"]);
+  const detail = await rpc("tools/call", { name: "get_original", arguments: { id: results[0].id } });
+  const item = (await detail.json()).result.structuredContent.sourceNote.attachments[0];
+  assert.equal(item.fileName, "写真.png");
+  const original = await runtime.dispatchFetch(item.downloadUrl);
+  assert.deepEqual(new Uint8Array(await original.arrayBuffer()), Uint8Array.of(1, 2, 3));
+});
+
+test("Notionの分割ZIPを取り込み、Markdown・CSVの出典と画像の元ファイルを返す", async () => {
+  const makeZip = () => new ZipWriter(new Uint8ArrayWriter(), { useWebWorkers: false });
+  const inner = makeZip();
+  const root = "展示会 eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee/";
+  const page = "備品 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.md";
+  await inner.add(root + page, new TextReader("# 展示会の備品記録\n舞台袖の鍵は受付に預ける。 ![青](./図%20面.png)"));
+  await inner.add(root + "図 面.png", new Uint8ArrayReader(Uint8Array.of(4, 5, 6)));
+  await inner.add(root + "予備品 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.csv", new TextReader("品目,個数\n予備LEDランプ,12\n"));
+  const outer = makeZip();
+  await outer.add("Export-test-Part-1.zip", new Uint8ArrayReader(await inner.close()));
+  const data = await outer.close();
+  const first = await uploadNoteExport("notion", "workspace.zip", data);
+  const finished = await runNoteExport(first.id);
+  assert.deepEqual([finished.state, finished.imported], ["complete", 2], JSON.stringify(finished));
+  const second = await uploadNoteExport("notion", "workspace-copy.zip", data);
+  const repeated = await runNoteExport(second.id);
+  assert.deepEqual([repeated.state, repeated.imported, repeated.duplicates], ["complete", 0, 2]);
+  const search = async (query) => {
+    const response = await rpc("tools/call", { name: "search_originals", arguments: { query } });
+    return (await response.json()).result.structuredContent.results;
+  };
+  const pages = await search("舞台袖の鍵");
+  assert.equal(pages.length, 1);
+  assert.deepEqual(pages[0].sourceNote, {
+    source: "notion", title: "備品", path: root + page, hierarchy: ["展示会"], kind: "page",
+  });
+  const tables = await search("予備LEDランプ");
+  assert.equal(tables.length, 1);
+  assert.equal(tables[0].sourceNote.kind, "database");
+  assert.match(tables[0].excerpt, /予備LEDランプ,12/);
+  const detail = await rpc("tools/call", { name: "get_original", arguments: { id: pages[0].id } });
+  const item = (await detail.json()).result.structuredContent.sourceNote.attachments[0];
+  assert.equal(item.fileName, "図 面.png");
+  const original = await runtime.dispatchFetch(item.downloadUrl);
+  assert.deepEqual(new Uint8Array(await original.arrayBuffer()), Uint8Array.of(4, 5, 6));
+});
+
+test("Apple NotesのPDFの原本と参照ページを保持し、OneNoteの階層と元セクションを返す", async () => {
+  const documentToken = "local-document-test-token-".padEnd(32, "0");
+  const pdf = Uint8Array.of(0x25, 0x50, 0x44, 0x46);
+  const section = Uint8Array.of(5, 6, 7);
+  let sectionReads = 0;
+  const worker = new Miniflare(convertV4MiniflareOptions({
+    ...workerOptions,
+    bindings: { ...workerOptions.bindings, DOCUMENT_API_TOKEN: documentToken },
+    async outboundService(request) {
+      const url = new URL(request.url);
+      assert.equal(url.origin, "http://127.0.0.1:8794");
+      assert.equal(request.headers.get("authorization"), "Bearer " + documentToken);
+      if (url.pathname === "/extract/pdf") {
+        assert.deepEqual(new Uint8Array(await request.arrayBuffer()), pdf);
+        return Response.json([
+          { text: "会場マップ", location: { page: 1 } },
+          { text: "予備ケーブルは受付の青い棚。", location: { page: 2 } },
+        ]);
+      }
+      assert.equal(url.pathname, "/extract/one");
+      assert.deepEqual(new Uint8Array(await request.arrayBuffer()), section);
+      sectionReads += 1;
+      return Response.json({ title: "施設情報", warningCount: 0, pages: Array.from({ length: 5 }, (_, i) => ({
+        pageId: "page" + i,
+        title: i === 0 ? "親ページ" : "子ページ" + i,
+        level: i === 0 ? 1 : 2,
+        text: i === 4 ? "正面入口は中庭の東。" : "別のページ",
+        attachments: i === 4 ? [{ fileName: "案内.txt", data: "AQID" }] : [],
+        missingAttachments: [],
+      })) });
+    },
+  }));
+  try {
+    await migrate(worker);
+    const apple = await uploadNoteExport("apple-notes", "Apple Notes.pdf", pdf, worker);
+    assert.equal((await runNoteExport(apple.id, worker)).state, "complete");
+    const archive = new ZipWriter(new Uint8ArrayWriter(), { useWebWorkers: false });
+    await archive.add("見学ノート/建物/施設情報.one", new Uint8ArrayReader(section));
+    const one = await uploadNoteExport("onenote", "notebook.zip", await archive.close(), worker);
+    const partial = await runNoteExport(one.id, worker);
+    assert.deepEqual([partial.state, partial.imported], ["queued", 4]);
+    const result = await runNoteExport(one.id, worker);
+    assert.deepEqual([result.state, result.imported, sectionReads], ["complete", 5, 1]);
+
+    const call = async (name, args) => {
+      const response = await worker.dispatchFetch(base + "/mcp", {
+        method: "POST", headers: { ...auth, "content-type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args },
+        }),
+      });
+      return (await response.json()).result.structuredContent;
+    };
+    const appleSearch = await call("search_originals", { query: "予備ケーブル" });
+    const [pdfMatch] = appleSearch.results;
+    assert.equal(pdfMatch.sourceNote.source, "apple-notes");
+    assert.deepEqual(pdfMatch.location, { page: 2 });
+    const pdfOriginal = await worker.dispatchFetch(pdfMatch.downloadUrl);
+    assert.deepEqual(new Uint8Array(await pdfOriginal.arrayBuffer()), pdf);
+    const oneSearch = await call("search_originals", { query: "中庭の東" });
+    const [oneMatch] = oneSearch.results;
+    assert.deepEqual(oneMatch.sourceNote.hierarchy, ["見学ノート", "建物", "施設情報", "親ページ"]);
+    const { sourceNote } = await call("get_original", { id: oneMatch.id });
+    const originalSection = await worker.dispatchFetch(sourceNote.sourceFile.downloadUrl);
+    assert.deepEqual(new Uint8Array(await originalSection.arrayBuffer()), section);
+    const attachment = await worker.dispatchFetch(sourceNote.attachments[0].downloadUrl);
+    assert.deepEqual(new Uint8Array(await attachment.arrayBuffer()), Uint8Array.of(1, 2, 3));
+  } finally {
+    await worker.dispose();
+  }
+});
+
+// 自動判定のテストでは、ZIPの外側の名前と内容を意図的に一致させない。
+async function detectionZip(files) {
+  const archive = new ZipWriter(new Uint8ArrayWriter(), { useWebWorkers: false });
+  for (const [path, body] of files) {
+    await archive.add(path, typeof body === "string" ? new TextReader(body) : new Uint8ArrayReader(body));
+  }
+  return archive.close();
+}
+
+test("ZIPの中身で4形式を判定し、同じ履歴から取り込む", async () => {
+  const documentToken = "local-document-test-token-".padEnd(32, "0");
+  const pdf = "%PDF-1.7\n1 0 obj\n<</Creator (Notes) /Producer (macOS Quartz PDFContext)>>\nendobj\n"
+    + "trailer\n<< /Info 1 0 R >>\n%%EOF";
+  const one = Buffer.from("e4525c7b8cd8a74daeb15378d02996d300", "hex");
+  const notion = await detectionZip([["見積 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.md", "# 見積\n一行目"]]);
+  const keep = JSON.stringify({
+    title: "備品", textContent: "予備品", createdTimestampUsec: 1, userEditedTimestampUsec: 2, isTrashed: false,
+  });
+  const worker = new Miniflare(convertV4MiniflareOptions({
+    ...workerOptions, bindings: { ...workerOptions.bindings, DOCUMENT_API_TOKEN: documentToken },
+    outboundService(request) {
+      const url = new URL(request.url);
+      assert.equal(url.origin, "http://127.0.0.1:8794");
+      if (url.pathname === "/extract/pdf") return Response.json([{ text: "検証PDF", location: { page: 1 } }]);
+      assert.equal(url.pathname, "/extract/one");
+      return Response.json({ title: "見積", pages: [{
+        pageId: "example", title: "案件", level: 1, text: "検証セクション", attachments: [], missingAttachments: [],
+      }] });
+    },
+  }));
+  try {
+    await migrate(worker);
+    for (const [source, entries] of [
+      ["google-keep", [["Takeout/Keep/note.json", keep]]],
+      ["notion", [["Export-test-Part-1.zip", notion]]],
+      ["apple-notes", [["notes.pdf", pdf]]],
+      ["onenote", [["book/section.one", one]]],
+    ]) {
+      const job = await uploadNoteExport("auto", "無関係な名前.zip", await detectionZip(entries), worker);
+      assert.equal(job.source, "auto");
+      const outcome = await runNoteExport(job.id, worker);
+      assert.deepEqual([outcome.id, outcome.source, outcome.state, outcome.imported], [job.id, source, "complete", 1],
+        JSON.stringify(outcome));
+      assert.deepEqual(await runNoteExport(job.id, worker), outcome);
+    }
+  } finally {
+    await worker.dispose();
+  }
+});
+
+test("未判定ZIPと混在ZIPは保存したまま待機し、選んだ形式で再送なく取り込む", async () => {
+  const entries = [["notes.md", "# 一般的なMarkdown\n自動判定とは別に確認する。"]];
+  const pending = await uploadNoteExport("auto", "Notion.zip", await detectionZip(entries));
+  const unknown = await runNoteExport(pending.id);
+  assert.deepEqual([unknown.state, unknown.candidates, unknown.processed], ["needs_source", [], 0]);
+  assert.equal((await runNoteExport(pending.id)).state, "needs_source");
+
+  const mixed = await uploadNoteExport("auto", "mixed.zip", await detectionZip([
+    ["Takeout/Keep/note.json", JSON.stringify({ title: "残すメモ", createdTimestampUsec: 4, userEditedTimestampUsec: 5 })],
+    ["案件 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.md", "# 案件\n混在するNotionのページ"],
+  ]));
+  const review = await runNoteExport(mixed.id);
+  assert.deepEqual([review.state, review.candidates, review.imported], ["needs_source", ["google-keep", "notion"], 0]);
+  const select = (id, format) => runtime.dispatchFetch(base + "/api/imports/" + id + "/run", {
+    method: "POST", headers: { ...auth, "x-import-format": format },
+  });
+  assert.equal((await select(mixed.id, "apple-notes")).status, 400);
+  const apple = await (await select(pending.id, "apple-notes")).json();
+  assert.deepEqual([apple.id, apple.source, apple.state, apple.imported], [pending.id, "apple-notes", "complete", 1]);
+  const result = await (await select(mixed.id, "google-keep")).json();
+  assert.deepEqual([result.id, result.source, result.state, result.imported], [mixed.id, "google-keep", "complete", 1]);
+  assert.equal((await select(mixed.id, "notion")).status, 409);
+});
