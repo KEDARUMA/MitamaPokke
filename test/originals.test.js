@@ -21,13 +21,13 @@ const files = [
   ["budget.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"],
 ];
 
-const base = "https://oboyucho.test";
+const base = "https://mitamapokke.test";
 const downloads = new Map();
 let outgoingRequests = 0;
 // 本番と同じ方法で依存ライブラリとHTMLをまとめてテストに渡す。
 const workerBundle = await build({
   entryPoints: ["src/index.js"], bundle: true, write: false, format: "esm", platform: "browser",
-  loader: { ".html": "text" },
+  loader: { ".html": "text", ".txt": "text" },
 });
 const workerOptions = {
   modules: [
@@ -57,7 +57,7 @@ async function migrate(worker) {
     "0006_keep_imports.sql",
     "0007_note_imports.sql",
     "0008_original_text_pages.sql",
-    "0009_import_source_detection.sql",
+    "0009_import_source_detection.sql", "0010_note_attachments.sql", "0011_library.sql", "0012_note_edits.sql",
   ]) {
     const sql = await readFile(new URL("../migrations/" + file, import.meta.url), "utf8");
     const statements = sql.split(";").map((statement) => statement.trim()).filter(Boolean);
@@ -90,6 +90,202 @@ async function waitForIndex(id, expected) {
   }
   assert.fail("索引処理が完了しませんでした。");
 }
+
+test("Webトークンで取り込み履歴を保護し、既存のMCP認証から分離する", async (t) => {
+  const webToken = "test-web-token-unused-outside-miniflare";
+  const webAuth = { authorization: "Bearer " + webToken };
+  const worker = new Miniflare(convertV4MiniflareOptions({
+    ...workerOptions,
+    bindings: { ...workerOptions.bindings, WEB_UI_TOKEN: webToken, LOCAL_WEB_PREVIEW: "1" },
+  }));
+  t.after(() => worker.dispose());
+  await migrate(worker);
+
+  const page = await worker.dispatchFetch(base + "/");
+  const html = await page.text();
+  assert.equal(page.headers.get("cache-control"), "no-store");
+  assert.match(html, /data-require-token="true"/);
+  assert.match(html, /id="app" hidden/);
+  assert.match(html, /nonce="[^"]+" defer src="\/ui\.js"/);
+  assert.match(html, /href="\/ui\.css"/);
+  assert.equal(html.includes(webToken), false);
+  const script = await worker.dispatchFetch(base + "/ui.js");
+  assert.match(script.headers.get("content-type"), /^text\/javascript/);
+  assert.equal((await script.text()).includes(webToken), false);
+  const stylesheet = await worker.dispatchFetch(base + "/ui.css");
+  assert.match(stylesheet.headers.get("content-type"), /^text\/css/);
+  assert.match(await stylesheet.text(), /\.library-card/);
+
+  const local = "http://127.0.0.1:8787";
+  const sameOrigin = { "sec-fetch-site": "same-origin", "sec-fetch-mode": "same-origin" };
+  for (const origin of [base, local]) {
+    const path = origin + "/api/imports";
+    assert.equal((await worker.dispatchFetch(path, { headers: sameOrigin })).status, 401);
+    assert.equal((await worker.dispatchFetch(path, { method: "POST" })).status, 401);
+    assert.equal((await worker.dispatchFetch(path, { headers: { authorization: "Bearer invalid" } })).status, 401);
+    const response = await worker.dispatchFetch(path, { headers: webAuth });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { imports: [] });
+  }
+  const insecure = "http://mitamapokke.test";
+  assert.equal((await worker.dispatchFetch(insecure + "/ui.js")).status, 404);
+  assert.equal((await worker.dispatchFetch(insecure + "/api/imports", { headers: webAuth })).status, 401);
+  const mcpCall = await worker.dispatchFetch(base + "/mcp", {
+    method: "POST",
+    headers: { ...webAuth, "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: {
+      name: "search_originals", arguments: { query: "架空メモ" },
+    } }),
+  });
+  assert.equal(mcpCall.status, 401);
+  assert.equal((await worker.dispatchFetch(base + "/api/imports", { headers: auth })).status, 200);
+});
+
+test("MarkdownとHTMLの原本を保持し、画像の意味検索から両方のメモへ戻れる", async (t) => {
+  const worker = new Miniflare(convertV4MiniflareOptions({
+    ...workerOptions,
+    bindings: {
+      ...workerOptions.bindings, WORKERS_AI_ACCOUNT_ID: "1".repeat(32), WORKERS_AI_API_TOKEN: "local-test-token",
+    },
+    async outboundService(request) {
+      const { input, messages } = await request.json();
+      const data = (input ?? messages).map((value, index) => {
+        const embedding = Array(256).fill(0);
+        embedding[Array.isArray(value) || value.includes("架空の画像検索") ? 0 : 1] = 1;
+        return { index, embedding };
+      });
+      return Response.json({ success: true, result: { data } });
+    },
+  }));
+  t.after(() => worker.dispose());
+  await migrate(worker);
+  const image = new Uint8Array(Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jidcAAAAASUVORK5CYII=", "base64",
+  ));
+  const notes = [];
+  for (const [format, name, source] of [
+    ["markdown", "report.md", "# 構成の説明\n\n![同梱の画像](assets/photo.png)"],
+    ["html", "report.html", '<h1>追加の説明</h1><script>検索対象外の文字</script><img src="assets/photo.png" alt="同梱の画像"><img src="https://example.test/unused.png" alt="外部画像">'],
+  ]) {
+    const form = new FormData();
+    form.set("format", format);
+    form.set("body", new File([source], name));
+    form.set("image:assets/photo.png", new File([image], "photo.png"));
+    const request = new Request(base + "/api/notes", { method: "POST", headers: auth, body: form });
+    const response = await worker.dispatchFetch(request.url, {
+      method: request.method, headers: request.headers, body: await request.arrayBuffer(),
+    });
+    const note = await response.json();
+    assert.equal(response.status, 201, JSON.stringify(note));
+    assert.equal(note.noteFormat, format);
+    assert.equal(await (await worker.dispatchFetch(note.downloadUrl)).text(), source);
+    const view = base + "/api/notes/" + note.id;
+    assert.equal((await worker.dispatchFetch(view)).status, 401);
+    const preview = await (await worker.dispatchFetch(view, { headers: auth })).json();
+    assert.match(JSON.stringify(preview.nodes), /"path":"assets\/photo.png"/);
+    assert.doesNotMatch(JSON.stringify(preview.nodes), /unused\.png|検索対象外の文字/);
+    assert.deepEqual(new Uint8Array(await (await worker.dispatchFetch(preview.attachments[0].downloadUrl)).arrayBuffer()), image);
+    notes.push({ ...note, attachmentId: preview.attachments[0].id });
+  }
+  assert.equal(notes[0].attachmentId, notes[1].attachmentId);
+  const search = async (query, mode) => (await worker.dispatchFetch(base + "/api/search", {
+    method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify({ query, mode }),
+  })).json();
+  let matches;
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    ({ results: matches } = await search("架空の画像検索", "semantic"));
+    if (matches.length) break;
+    await delay(20);
+  }
+  assert.deepEqual(matches.map(({ id }) => id), [notes[0].attachmentId]);
+  assert.deepEqual(matches[0].parentNotes.map(({ id }) => id).sort(), notes.map(({ id }) => id).sort());
+  assert.equal((await search("追加の説明", "text")).results[0].id, notes[1].id);
+  assert.deepEqual((await search("検索対象外の文字", "text")).results, []);
+
+  const target = base + "/api/notes/" + notes[0].id;
+  const update = (version, format, content) => worker.dispatchFetch(target, {
+    method: "PATCH", headers: { ...auth, "content-type": "application/json" },
+    body: JSON.stringify({ version, format, content }),
+  });
+  const reply = await update(null, "html", '<h2>編集後の説明</h2><img src="assets/photo.png" alt="そのままの画像">');
+  const revision = await reply.json();
+  assert.equal(reply.status, 200, JSON.stringify(revision));
+  assert.equal(revision.id, notes[0].id);
+  assert.equal((await update(null, "text", "古い編集内容")).status, 409);
+  const edited = await (await worker.dispatchFetch(target, { headers: auth })).json();
+  assert.equal(edited.version, revision.version);
+  assert.equal(edited.format, "html");
+  assert.equal(edited.attachments[0].id, notes[0].attachmentId);
+  assert.match(JSON.stringify(edited.nodes), /編集後の説明/);
+  assert.match(JSON.stringify(edited.nodes), /assets\/photo\.png/);
+  assert.match(await (await worker.dispatchFetch(notes[0].downloadUrl)).text(), /^# 構成の説明/);
+  assert.deepEqual((await search("構成の説明", "text")).results, []);
+  assert.equal((await search("編集後の説明", "text")).results[0].id, notes[0].id);
+});
+
+test("既存の資料を一覧化し、添付の合計サイズ・ラベル・ゴミ箱を反映する", async (t) => {
+  const worker = new Miniflare(convertV4MiniflareOptions(workerOptions));
+  t.after(() => worker.dispose());
+  await migrate(worker);
+  const bucket = await worker.getR2Bucket("ORIGINALS");
+  const db = await worker.getD1Database("DB");
+  const note = "a".repeat(32);
+  const file = "b".repeat(32);
+  const image = "c".repeat(32);
+  for (const [id, fileName, mimeType, bytes] of [
+    [note, "original.txt", "text/plain", "parent"],
+    [file, "Zulu.md", "text/markdown", "other"],
+    [image, "child.txt", "text/plain", "attachment only"],
+  ]) {
+    await bucket.put(id, bytes, { customMetadata: { fileName, mimeType } });
+  }
+  await db.prepare("INSERT INTO keep_notes VALUES (?, 'fixture', ?)").bind(note, JSON.stringify({
+    title: "Alpha", labels: ["Work"], createdTimestampUsec: 1700000000000000, userEditedTimestampUsec: 1800000000000000,
+  })).run();
+  await db.prepare("INSERT INTO note_attachments VALUES (?, ?, 'child.txt')").bind(note, image).run();
+  const api = (path, options = {}) => worker.dispatchFetch(base + path, { ...options, headers: { ...auth, ...options.headers } });
+  assert.equal((await worker.dispatchFetch(base + "/api/library")).status, 401);
+  assert.deepEqual(await (await api("/api/library/sync", { method: "POST" })).json(), { complete: true });
+  const list = async (query = "") => (await api("/api/library" + query)).json();
+  const initial = await list();
+  assert.deepEqual(initial.items.map(({ id }) => id), [note, file]);
+  assert.deepEqual(initial.labels, ["Work"]);
+  assert.equal(initial.items[0].size, "parentattachment only".length);
+  for (const [sort, ascending] of [
+    ["created", [note, file]], ["updated", [file, note]], ["name", [note, file]],
+    ["type", [file, note]], ["size", [file, note]],
+  ]) {
+    assert.deepEqual((await list("?sort=" + sort + "&direction=asc")).items.map(({ id }) => id), ascending);
+    assert.deepEqual((await list("?sort=" + sort + "&direction=desc")).items.map(({ id }) => id), [...ascending].reverse());
+  }
+  const patch = (id, changes) => api("/api/library/" + id, {
+    method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(changes),
+  });
+  assert.equal((await patch(file, { label: "Archive", add: true })).status, 200);
+  assert.deepEqual((await list("?sort=label&direction=asc")).items.map(({ id }) => id), [file, note]);
+  assert.deepEqual((await list("?sort=label&direction=desc")).items.map(({ id }) => id), [note, file]);
+  assert.deepEqual((await list("?label=Archive")).items.map(({ id }) => id), [file]);
+  assert.equal((await patch(file, { label: "Archive", add: false })).status, 200);
+  assert.deepEqual((await list()).labels, ["Work"]);
+
+  const search = async () => (await (await api("/api/search", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ query: "attachment only", mode: "text", includeLibrary: true }),
+  })).json()).results;
+  await api("/api/files/" + image + "/index", { method: "POST" });
+  for (let attempt = 0; attempt < 100 && !(await search()).length; attempt += 1) await delay(20);
+  const [match] = await search();
+  assert.equal(match.id, image);
+  assert.deepEqual([match.name, match.manageable, match.labels], ["child.txt", 0, []]);
+  assert.equal(match.parentNotes[0].id, note);
+  assert.equal((await patch(note, { trashed: true })).status, 200);
+  assert.deepEqual((await list()).items.map(({ id }) => id), [file]);
+  assert.deepEqual((await list("?view=trash")).items.map(({ id }) => id), [note]);
+  assert.deepEqual(await search(), []);
+  assert.equal((await patch(note, { trashed: false })).status, 200);
+  assert.deepEqual((await list("?view=trash")).items, []);
+  assert.equal((await search())[0].id, image);
+});
 
 test("MCPで6形式の原本を登録し、同じバイト列を取得できる", async () => {
   const descriptor = await (await rpc("tools/list")).json();
@@ -566,6 +762,8 @@ test("保存したKeep ZIPから再開し、添付とメモの状態を引き継
   assert.deepEqual(keep.checklist, note.listContent);
   const attachment = await runtime.dispatchFetch(keep.attachments[0].downloadUrl);
   assert.equal(await attachment.text(), "添付の原本データ");
+  const reverse = await rpc("tools/call", { name: "get_original", arguments: { id: keep.attachments[0].id } });
+  assert.deepEqual((await reverse.json()).result.structuredContent.parentNotes.map(({ id }) => id), [results[0].id]);
 });
 
 // Web画面と同じ形式指定で、取り込みの保存と実行を分ける。

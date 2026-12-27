@@ -1,0 +1,138 @@
+import { catalogStatement } from "./library-store.js";
+import { readBounded, RequestError, signedOriginalLink } from "./originals.js";
+
+// 並べ替えの列と式を固定し、入力から直接SQLに組み込まない。
+const SORT_FIELDS = {
+  updated: "document.updatedAt",
+  created: "document.createdAt",
+  name: "document.name COLLATE NOCASE",
+  label: "(SELECT min(value COLLATE NOCASE) FROM json_each(document.labels)) COLLATE NOCASE",
+  type: "document.mimeType COLLATE NOCASE",
+  size: "document.size",
+};
+const PAGE_SIZE = 48;
+// カードで表示できる画像だけを、親メモまたは画像自体から選ぶ。
+const THUMBNAIL = `coalesce((
+  SELECT child.id FROM note_attachments AS relation
+  JOIN library_items AS child ON child.id = relation.attachment_id
+  WHERE relation.note_id = item.id AND child.mime_type IN ('image/png', 'image/jpeg', 'image/webp')
+  ORDER BY relation.path LIMIT 1
+), CASE WHEN item.mime_type IN ('image/png', 'image/jpeg', 'image/webp') THEN item.id END)`;
+
+// 以前からあるR2の原本を一覧に追加する。移行位置はD1に残す。
+export async function syncLibrary(env) {
+  const state = await env.DB.prepare("SELECT cursor, complete FROM library_sync WHERE singleton = 1").first();
+  if (state.complete) return { complete: true };
+  const page = await env.ORIGINALS.list({
+    limit: 64, cursor: state.cursor ?? undefined, include: ["customMetadata"],
+  });
+  const originals = page.objects.filter(({ key, customMetadata }) =>
+    /^(?:[a-f0-9]{32}|[a-f0-9]{64})$/.test(key) && customMetadata?.fileName && customMetadata?.mimeType);
+  await env.DB.batch([
+    ...originals.map((object) => catalogStatement(env.DB, object)),
+    env.DB.prepare(`
+      UPDATE library_sync SET cursor = ?, complete = ?
+      WHERE singleton = 1 AND complete = 0 AND cursor IS ?
+    `).bind(page.truncated ? page.cursor : null, Number(!page.truncated), state.cursor),
+  ]);
+  return { complete: !page.truncated };
+}
+
+// ゴミ箱または通常の一覧を、指定順で一ページずつ返す。
+export async function listLibrary(env, params, url) {
+  const sort = params.get("sort") ?? "updated";
+  const direction = params.get("direction") ?? "desc";
+  const offset = Number(params.get("offset") ?? "0");
+  const trash = params.get("view") === "trash";
+  const filter = params.get("label") || null;
+  if (!Object.hasOwn(SORT_FIELDS, sort) || !["asc", "desc"].includes(direction)
+      || !Number.isSafeInteger(offset) || offset < 0 || (filter && filter.length > 100)) {
+    throw new RequestError(400, "一覧の並べ替えや絞り込みの条件を確認してください。");
+  }
+  const labelOrder = sort === "label" ? "(json_array_length(document.labels) = 0) ASC, " : "";
+  const [items, labels] = await env.DB.batch([
+    env.DB.prepare(`
+      SELECT document.*, ${THUMBNAIL} AS thumbnailId,
+        json_extract(keep.metadata, '$.title') AS keepTitle,
+        (SELECT substr(text.body, 1, 240) FROM original_text AS text
+         WHERE text.original_id = document.id AND text.position = 0) AS excerpt
+      FROM current_library_documents AS document
+      JOIN library_items AS item ON item.id = document.id
+      LEFT JOIN keep_notes AS keep ON keep.id = item.id AND NOT EXISTS (
+        SELECT 1 FROM note_edits WHERE original_id = item.id
+      )
+      WHERE (document.trashedAt IS NOT NULL) = ?
+        AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(document.labels) WHERE value = ?))
+      ORDER BY ${labelOrder}${SORT_FIELDS[sort]} ${direction.toUpperCase()}, document.id
+      LIMIT ? OFFSET ?
+    `).bind(Number(trash), filter, filter, PAGE_SIZE + 1, offset),
+    env.DB.prepare(`
+      SELECT DISTINCT label.value AS name
+      FROM library_documents AS document, json_each(document.labels) AS label
+      WHERE document.trashedAt IS NULL AND label.type = 'text' AND label.value <> ''
+      ORDER BY label.value COLLATE NOCASE, label.value
+    `),
+  ]);
+  return {
+    items: await Promise.all(items.results.slice(0, PAGE_SIZE).map(async ({ thumbnailId, keepTitle, ...item }) => {
+      let excerpt = item.excerpt;
+      if (keepTitle && excerpt?.startsWith(keepTitle + "\n\n")) excerpt = excerpt.slice(keepTitle.length + 2);
+      if (keepTitle && excerpt) excerpt = excerpt.split(/\n\n(?:ラベル|添付): /, 1)[0];
+      return { ...item, excerpt, labels: JSON.parse(item.labels),
+        ...(thumbnailId ? { thumbnail: (await signedOriginalLink(env, url, thumbnailId)).downloadUrl } : {}) };
+    })),
+    labels: labels.results.map(({ name }) => name),
+    nextOffset: items.results.length > PAGE_SIZE ? offset + PAGE_SIZE : null,
+  };
+}
+
+// 検索結果を一覧と同じ項目で表示し、添付には個別ファイルの情報を使う。
+export async function describeLibraryMatches(env, url, matches) {
+  if (!matches.length) return matches;
+  const placeholders = matches.map(() => "?").join(", ");
+  const { results } = await env.DB.prepare(`
+    SELECT item.id, document.id IS NOT NULL AS manageable,
+      coalesce(document.name, item.file_name) AS name,
+      coalesce(document.createdAt, item.uploaded_at) AS createdAt,
+      coalesce(document.updatedAt, item.uploaded_at) AS updatedAt,
+      coalesce(document.labels, '[]') AS labels, coalesce(document.size, item.size) AS size,
+      coalesce(document.mimeType, item.mime_type) AS mimeType, ${THUMBNAIL} AS thumbnailId
+    FROM library_items AS item LEFT JOIN current_library_documents AS document ON document.id = item.id
+    WHERE item.id IN (${placeholders})
+  `).bind(...matches.map(({ id }) => id)).all();
+  const metadata = new Map(await Promise.all(results.map(async ({ thumbnailId, ...row }) => [row.id, {
+    ...row, labels: JSON.parse(row.labels),
+    ...(thumbnailId ? { thumbnail: (await signedOriginalLink(env, url, thumbnailId)).downloadUrl } : {}),
+  }])));
+  return matches.map((match) => ({ ...match, ...metadata.get(match.id) }));
+}
+
+// ラベルの保存とゴミ箱の操作は独立させ、同時操作で上書きしない。
+export async function updateLibraryItem(request, env, id) {
+  let changes;
+  const body = await readBounded(request.body, 16 * 1024);
+  try {
+    changes = JSON.parse(new TextDecoder().decode(body));
+  } catch {
+    throw new RequestError(400, "変更内容を読み取れませんでした。");
+  }
+  const visible = "WHERE id = ? AND id IN (SELECT id FROM library_documents)";
+  let statement;
+  if (typeof changes?.label === "string" && typeof changes.add === "boolean" && changes.trashed === undefined) {
+    const label = changes.label.trim().normalize("NFC");
+    if (!label || label.length > 100) throw new RequestError(400, "ラベルは1〜100文字で指定してください。");
+    const labels = "(SELECT labels FROM library_documents WHERE id = library_items.id)";
+    const change = changes.add
+      ? `CASE WHEN EXISTS (SELECT 1 FROM json_each(${labels}) WHERE value = ?1) THEN ${labels}
+         ELSE json_insert(${labels}, '$[#]', ?1) END`
+      : `(SELECT coalesce(json_group_array(value), '[]') FROM json_each(${labels}) WHERE value <> ?1)`;
+    statement = env.DB.prepare(`UPDATE library_items SET labels_override = ${change} ${visible}`).bind(label, id);
+  } else if (typeof changes?.trashed === "boolean" && changes.label === undefined) {
+    statement = env.DB.prepare("UPDATE library_items SET trashed_at = ? " + visible)
+      .bind(changes.trashed ? Date.now() : null, id);
+  } else {
+    throw new RequestError(400, "ラベル、またはゴミ箱の変更を一件ずつ指定してください。");
+  }
+  if (!(await statement.run()).meta.changes) throw new RequestError(404, "資料が見つかりません。");
+  return { id };
+}

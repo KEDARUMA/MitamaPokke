@@ -21,7 +21,7 @@ await Promise.all(["ffmpeg", "ffprobe"].map((program) => run(program, ["-version
 
 // 作業ファイルはリクエストごとに分離し、処理の成否にかかわらず削除する。
 async function prepareMedia(request) {
-  const directory = await mkdtemp(join(tmpdir(), "oboyucho-media-"));
+  const directory = await mkdtemp(join(tmpdir(), "mitamapokke-media-"));
   try {
     const chunks = [];
     let size = 0;
@@ -93,4 +93,4 @@ createServer({ requestTimeout: 35_000 }, async (request, response) => {
   } finally {
     active -= 1;
   }
-}).listen(8793, "127.0.0.1", () => console.log("oboyucho media: 127.0.0.1:8793"));
+}).listen(8793, "127.0.0.1", () => console.log("mitamapokke media: 127.0.0.1:8793"));

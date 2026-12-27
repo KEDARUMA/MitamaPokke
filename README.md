@@ -1,4 +1,4 @@
-# oboyucho
+# MitamaPokke
 
 テキストやファイルを登録し、あとからChatGPTで探して使うための個人向けメモ基盤です。Google Keepからの移行と、文書・画像・音声・動画を横断した検索を初期版の目標としています。
 
@@ -6,11 +6,12 @@
 
 MCPとHTTP APIから登録した原本をR2に保存し、期限付きリンクで取得できます。テキストの索引処理状態をD1に記録し、処理完了後は本文の部分一致で検索できます。検索結果には一致箇所と原本リンクが含まれます。UTF-8とBOM付きUTF-16のテキストを扱います。
 
-ブラウザ用のローカル検証画面で原本登録と本文検索を試せます。個人PlusのChatGPT WebからSecure MCP Tunnel経由で本文を検索し、添付のテキスト・画像・音声・動画・PDF・Excelの原本が一致することを確認しました。Workers AIを有効にした検証環境では、ChatGPTの会話から言い換えでテキストを検索できることも確認しました。テキスト以外の内容処理とGoogle KeepのTakeoutインポートは後続工程です。
+ブラウザ用のローカル検証画面で原本登録と本文検索を試せます。個人PlusのChatGPT WebからSecure MCP Tunnel経由で本文を検索し、添付のテキスト・画像・音声・動画・PDF・Excelの原本が一致することを確認しました。Workers AIを有効にした検証環境では、ChatGPTの会話から言い換えでテキストを検索できることも確認しました。画像・音声・動画・PDF・Excelの索引化と、各ノートアプリの書き出しの取り込みにも対応しています。
 
 ## ローカルで試す
 
 Node.js 24以上とnpmが必要です。
+Web画面はReactとHeroUIで構成し、Workerがビルド済みのJavaScriptとCSSを同じオリジンから配信します。
 
 ```sh
 npm ci
@@ -25,7 +26,11 @@ npm run db:migrate
 npm run dev:preview
 ```
 
-[ローカル検証画面](http://127.0.0.1:8787/) をEdgeで開き、テキストを入力するかファイルを選んで登録します。「本文を検索できます」と表示されたら、右側の検索欄で本文の一部を検索できます。画面用の接続は、明示的にプレビューを起動したときの同一オリジンに限ります。
+[ローカル検証画面](http://127.0.0.1:8787/) をEdgeで開き、「新規登録」からメモやファイルを登録します。既存資料は初回表示時に一覧に追加されます。上部の検索欄から本文を探せます。通常の一覧と検索結果は、カードとリストを切り替え、作成日・更新日・名前・ラベル・ファイルタイプ・サイズで並べ替えられます。ラベルが複数ある資料は、名前順で最初のラベルを並べ替えに使います。ゴミ箱に移動した資料は通常の一覧と検索から外れ、左サイドバーの「ゴミ箱」から戻せます。
+
+「メモ」ではプレーンテキスト、Markdown、HTMLを選べます。「ファイル」からもUTF-8のMarkdownとHTMLをメモとして登録できます。画像はPNG・JPEG・WebPに対応し、相対パスで参照している画像は本文中に表示されます。サブフォルダーを含む場合は、本文のあるフォルダーを「画像フォルダー」で選びます。外部画像は読み込みません。意味検索が有効な環境では、添付画像の検索結果に参照元のメモが付きます。
+
+登録済みの対応メモは、開いた画面の「⋮」から本文を編集できます。「形式」で選んだプレーンテキスト・Markdown・HTMLを表示と編集で共用します。MarkdownとHTMLでは下部の書式バーを使えます。保存してもメモIDと添付はそのままで、検索は更新後の本文を使います。登録時のファイルは「⋮」から原本としてダウンロードできます。
 
 ### HTTP APIを直接試す
 
@@ -35,12 +40,12 @@ npm run dev:preview
 npm run dev
 ```
 
-別のターミナルで、`OBOYUCHO_TOKEN` に設定したAPIトークンを入れて実行します。
+別のターミナルで、`MITAMAPOKKE_TOKEN` に設定したAPIトークンを入れて実行します。
 
 ```sh
-printf 'oboyuchoの動作確認用メモ\n' |
+printf 'MitamaPokkeの動作確認用メモ\n' |
   curl --fail-with-body --silent --show-error \
-    -H "Authorization: Bearer ${OBOYUCHO_TOKEN}" \
+    -H "Authorization: Bearer ${MITAMAPOKKE_TOKEN}" \
     -H 'Content-Type: text/plain' \
     -H 'X-File-Name: sample.txt' \
     --data-binary @- http://127.0.0.1:8787/api/files
@@ -50,15 +55,15 @@ printf 'oboyuchoの動作確認用メモ\n' |
 
 ### 索引化の状態と検索
 
-登録レスポンスの `id` を `OBOYUCHO_FILE_ID` に設定します。
+登録レスポンスの `id` を `MITAMAPOKKE_FILE_ID` に設定します。
 
 ```sh
 curl --fail-with-body --silent --show-error \
-  -H "Authorization: Bearer ${OBOYUCHO_TOKEN}" \
-  "http://127.0.0.1:8787/api/files/${OBOYUCHO_FILE_ID}/index"
+  -H "Authorization: Bearer ${MITAMAPOKKE_TOKEN}" \
+  "http://127.0.0.1:8787/api/files/${MITAMAPOKKE_FILE_ID}/index"
 
 curl --fail-with-body --silent --show-error \
-  -H "Authorization: Bearer ${OBOYUCHO_TOKEN}" \
+  -H "Authorization: Bearer ${MITAMAPOKKE_TOKEN}" \
   -H 'Content-Type: application/json' \
   --data '{"query":"動作確認用メモ"}' http://127.0.0.1:8787/api/search
 ```
@@ -102,7 +107,7 @@ PDFは文字レイヤーをページごとに読み取ります。Excelの `.xls
 
 ### エクスポートZIPの自動判定
 
-「ノートを取り込む」で既定の「ZIPの中身から自動判定」を使うと、ZIPを保存し、内容から取り込み元を特定できた場合に処理を開始します。判定にはKeepのメモJSON、Notionのページ・データベースのIDや分割ZIP、OneNoteのセクションのヘッダー、Apple Notesで作成されたことを示すPDF内の情報を使います。ZIP自体の名前は判定に使いません。
+「設定」から「ノートを取り込む」を開きます。既定の「ZIPの中身から自動判定」を使うと、ZIPを保存し、内容から取り込み元を特定できた場合に処理を開始します。判定にはKeepのメモJSON、Notionのページ・データベースのIDや分割ZIP、OneNoteのセクションのヘッダー、Apple Notesで作成されたことを示すPDF内の情報を使います。ZIP自体の名前は判定に使いません。
 
 手がかりのないMarkdown・PDFなどや、複数の対応形式が混在するZIPでは、取り込み履歴から形式を選びます。その場で保存済みZIPを使うので、再アップロードは不要です。EvernoteのENEXや単体のMarkdown・PDF・OneNoteセクションは、画面で移行元を選んで取り込めます。
 
@@ -113,6 +118,12 @@ PDFは文字レイヤーをページごとに読み取ります。Excelの `.xls
 ZIPの保存が完了した後は、途中で画面を閉じたりプロセスが止まったりしても、取り込み履歴の「取り込みを再開」から続行できます。処理中のサーバーが強制終了した場合は、最後の進捗記録から最大5分で再開できます。同じZIPを選んだときは登録済みのメモと添付を再利用し、件数を履歴に表示します。取り込んだメモは既存の部分一致検索とMCPの `search_originals` から探せます。設定済みの意味検索にも追加されます。
 
 ローカルPoCは1件のZIPを単位とし、256 MiB、ZIP内12,000項目、メモJSON 1 MiB、添付1件8 MiBまで扱います。個別ZIP内にメモが参照する添付が含まれている必要があります。実データを本番へ取り込む前に、本番環境の永続ストレージとアップロード上限を確認してください。
+
+### 認証付きのWeb画面
+
+HTTPS環境で `WEB_UI_TOKEN` をWorkerのシークレットに設定すると、トップページでWebアクセストークンを使ってログインできます。MCPの `POC_API_TOKEN` とは別に `openssl rand -hex 32` で生成します。画面は入力したトークンをメモリに持ち、タブの再読み込みや「画面をロック」でログイン画面に戻ります。ローカルでも `.dev.vars` に設定し、`npm run dev:preview` で同じログインを試せます。
+
+再開には、ZIPの原本を保存したR2と取り込み履歴を記録したD1の両方が必要です。Workerを更新する場合も同じR2とD1を使います。運用環境で架空のZIPの保存・再開まで確認してから、実データを取り込んでください。
 
 ### EvernoteとNotionの取り込み
 

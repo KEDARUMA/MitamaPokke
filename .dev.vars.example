@@ -1,6 +1,8 @@
 # それぞれ別のランダムな値を使う。openssl rand -hex 32 で生成できる。
 POC_API_TOKEN=
 DOWNLOAD_SIGNING_KEY=
+# 認証付きのWeb画面を使う場合だけ、MCPとは別のランダムな値を設定する。
+WEB_UI_TOKEN=
 # ChatGPT側の配信ホストを確認した場合だけ、完全一致するホスト名を追記する。
 FILE_DOWNLOAD_HOSTS=files.oaiusercontent.com,sdmntprjapaneast.oaiusercontent.com
 

@@ -1,3 +1,5 @@
+import { catalogStatement } from "./library-store.js";
+
 // PoCでメモリに保持する原本の上限。
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
 
@@ -104,7 +106,9 @@ export async function saveOriginal(env, id, bytes, name, mediaType, metadata = {
     onlyIf: { etagDoesNotMatch: "*" },
     customMetadata: { ...metadata, fileName, mimeType },
   });
-  return saved ?? env.ORIGINALS.head(id);
+  const object = saved ?? await env.ORIGINALS.head(id);
+  if (env.DB && object) await catalogStatement(env.DB, object).run();
+  return object;
 }
 
 // HMACに原本IDと有効期限を含め、別の原本への流用を防ぐ。
@@ -118,21 +122,25 @@ async function signingKey(env) {
   );
 }
 
-// 原本の取得に必要な情報を返す。
-export async function describeOriginal(env, baseUrl, object) {
+// 原本IDの期限付きリンクを発行する。
+export async function signedOriginalLink(env, baseUrl, id) {
   const expires = Math.floor(Date.now() / 1000) + DOWNLOAD_TTL_SECONDS;
-  const payload = new TextEncoder().encode(object.key + ":" + expires);
+  const payload = new TextEncoder().encode(id + ":" + expires);
   const signature = await crypto.subtle.sign("HMAC", await signingKey(env), payload);
-  const url = new URL("/files/" + object.key, env.PUBLIC_BASE_URL || baseUrl);
+  const url = new URL("/files/" + id, env.PUBLIC_BASE_URL || baseUrl);
   url.searchParams.set("expires", String(expires));
   url.searchParams.set("signature", new Uint8Array(signature).toHex());
+  return { downloadUrl: url.href, expiresAt: new Date(expires * 1000).toISOString() };
+}
+
+// 原本の取得に必要な情報を返す。
+export async function describeOriginal(env, baseUrl, object) {
   return {
     id: object.key,
     fileName: object.customMetadata.fileName,
     mimeType: object.customMetadata.mimeType,
     size: object.size,
-    downloadUrl: url.href,
-    expiresAt: new Date(expires * 1000).toISOString(),
+    ...await signedOriginalLink(env, baseUrl, object.key),
   };
 }
 

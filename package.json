@@ -1,5 +1,5 @@
 {
-  "name": "oboyucho",
+  "name": "mitamapokke",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -13,8 +13,10 @@
     "dev:media": "node --env-file=.dev.vars scripts/media-local.mjs",
     "dev:documents": "node --env-file=.dev.vars scripts/documents-local.mjs",
     "db:migrate": "wrangler d1 migrations apply DB --local",
+    "build:web": "node scripts/build-web.mjs",
+    "pretest": "npm run build:web",
     "test": "node --test",
-    "build": "esbuild src/index.js --bundle --format=esm --platform=browser --loader:.html=text --outfile=dist/server/index.js"
+    "build": "npm run build:web && esbuild src/index.js --bundle --format=esm --platform=browser --loader:.html=text --loader:.txt=text --outfile=dist/server/index.js"
   },
   "devDependencies": {
     "esbuild": "0.28.2",
@@ -22,9 +24,15 @@
     "wrangler": "4.177.0"
   },
   "dependencies": {
+    "@heroui/react": "3.2.9",
+    "@heroui/styles": "3.2.9",
+    "@tailwindcss/cli": "4.3.5",
     "@zip.js/zip.js": "2.29.0",
     "htmlparser2": "12.0.0",
     "marked": "18.4.4",
-    "saxes": "6.0.0"
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "saxes": "6.0.0",
+    "tailwindcss": "4.3.5"
   }
 }

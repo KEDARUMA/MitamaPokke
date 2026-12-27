@@ -1,5 +1,6 @@
 import { documentKind, extractDocument } from "./document-index.js";
 import { readImportedSections } from "./imported-notes.js";
+import { searchableOriginal } from "./library-store.js";
 import { RequestError } from "./originals.js";
 import { embedTimedMedia, timedMediaEnabled } from "./media-index.js";
 import { extractText } from "./text-index.js";
@@ -192,7 +193,7 @@ export async function findSemanticOriginals(env, query) {
       passage.start_seconds AS startSeconds, passage.end_seconds AS endSeconds, passage.document_location
     FROM semantic_passages AS passage
     JOIN semantic_index AS state ON state.original_id = passage.original_id
-    WHERE state.state = 'indexed'
+    WHERE state.state = 'indexed' AND ${searchableOriginal("passage.original_id")}
       AND (passage.original_id, passage.position) > (?, ?)
     ORDER BY passage.original_id, passage.position
     LIMIT ?

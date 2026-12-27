@@ -1,19 +1,20 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "oboyucho",
+  "name": "mitamapokke",
   "main": "src/index.js",
   "compatibility_date": "2026-12-22",
+  "build": { "command": "npm run build:web", "watch_dir": "src/web" },
   "rules": [
-    { "type": "Text", "globs": ["**/*.html"], "fallthrough": true }
+    { "type": "Text", "globs": ["**/*.html", "**/web/*.txt"], "fallthrough": true }
   ],
   "d1_databases": [
     {
       "binding": "DB",
-      "database_name": "oboyucho-local",
+      "database_name": "mitamapokke-local",
       "database_id": "00000000-0000-4000-8000-000000000000"
     }
   ],
   "r2_buckets": [
-    { "binding": "ORIGINALS", "bucket_name": "oboyucho-originals" }
+    { "binding": "ORIGINALS", "bucket_name": "mitamapokke-originals" }
   ]
 }

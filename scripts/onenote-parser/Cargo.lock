@@ -193,7 +193,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "oboyucho-onenote"
+name = "mitamapokke-onenote"
 version = "0.1.0"
 dependencies = [
  "base64",

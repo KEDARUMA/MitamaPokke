@@ -13,7 +13,7 @@ const MAX_BYTES = 8 * 1024 * 1024;
 const PYTHON = process.env.DOCUMENT_PYTHON ?? ".venv/bin/python";
 const PARSER = fileURLToPath(new URL("./extract-document.py", import.meta.url));
 const ONENOTE = process.env.ONENOTE_PARSER ?? fileURLToPath(
-  new URL("./onenote-parser/target/release/oboyucho-onenote", import.meta.url),
+  new URL("./onenote-parser/target/release/mitamapokke-onenote", import.meta.url),
 );
 const run = promisify(execFile);
 const token = process.env.DOCUMENT_API_TOKEN;
@@ -34,7 +34,7 @@ async function extract(request, kind) {
     if (size > MAX_BYTES) return { status: 413 };
     buffers.push(chunk);
   }
-  const directory = await mkdtemp(join(tmpdir(), "oboyucho-document-"));
+  const directory = await mkdtemp(join(tmpdir(), "mitamapokke-document-"));
   try {
     const original = join(directory, kind === "one" ? "section.one" : "original");
     await writeFile(original, Buffer.concat(buffers), { mode: 0o600 });
@@ -71,4 +71,4 @@ createServer({ requestTimeout: 25_000 }, async (request, response) => {
   } finally {
     active -= 1;
   }
-}).listen(8794, "127.0.0.1", () => console.log("oboyucho documents: 127.0.0.1:8794"));
+}).listen(8794, "127.0.0.1", () => console.log("mitamapokke documents: 127.0.0.1:8794"));

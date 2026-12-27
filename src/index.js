@@ -7,7 +7,12 @@ import { findSemanticOriginals, scheduleSemanticIndex, semanticIndexStatus } fro
 import { semanticEnabled } from "./workers-ai.js";
 import { handleNoteImport } from "./note-import.js";
 import { importReference } from "./imported-notes.js";
+import { parentNotes } from "./note-attachments.js";
+import { loadWebNote, saveNoteEdit, saveWebNote } from "./web-notes.js";
+import { describeLibraryMatches, listLibrary, syncLibrary, updateLibraryItem } from "./library.js";
 import previewPage from "./local-preview.html";
+import webScript from "../dist/web/app.js.txt";
+import webStyles from "../dist/web/app.css.txt";
 
 // 原本IDとして受け付けるR2キーの形式。
 const ORIGINAL_ID = /^(?:[a-f0-9]{32}|[a-f0-9]{64})$/;
@@ -71,13 +76,18 @@ const TOOLS = [
   },
 ];
 
-// ローカルHTTP経路をベアラートークンで保護する。
-function authorizedApi(request, env) {
-  if (!env.POC_API_TOKEN || env.POC_API_TOKEN.length < 32) return false;
+// 受け取ったベアラートークンを一定時間で比較する。
+function matchesBearer(request, token) {
+  if (!token || token.length < 32) return false;
   const encoder = new TextEncoder();
   const provided = encoder.encode(request.headers.get("authorization") ?? "");
-  const expected = encoder.encode("Bearer " + env.POC_API_TOKEN);
+  const expected = encoder.encode("Bearer " + token);
   return provided.length === expected.length && crypto.subtle.timingSafeEqual(provided, expected);
+}
+
+// MCPと既存のHTTPクライアントは従来のトークンを使う。
+function authorizedApi(request, env) {
+  return matchesBearer(request, env.POC_API_TOKEN);
 }
 
 // 明示的に起動したループバックの検証画面だけを有効にする。
@@ -85,28 +95,37 @@ function localPreviewEnabled(env, url) {
   return env.LOCAL_WEB_PREVIEW === "1" && url.protocol === "http:" && url.hostname === "127.0.0.1";
 }
 
-// ローカル検証画面からの同一オリジン通信と、従来のトークン認証を受け付ける。
+// WebのトークンはHTTPSと、検証用に明示したループバックでだけ使う。
+function webUiEnabled(env, url) {
+  return (env.WEB_UI_TOKEN?.length ?? 0) >= 32
+    && (url.protocol === "https:" || localPreviewEnabled(env, url));
+}
+
+// Web向けのトークンはHTTP APIに限り、従来のMCP認証から分離する。
 function authorizedHttpApi(request, env, url) {
   if (authorizedApi(request, env)) return true;
+  if (webUiEnabled(env, url)) return matchesBearer(request, env.WEB_UI_TOKEN);
   return localPreviewEnabled(env, url)
     && request.headers.get("sec-fetch-site") === "same-origin"
     && request.headers.get("sec-fetch-mode") === "same-origin"
     && (request.method === "GET" || request.headers.get("origin") === url.origin);
 }
 
-// 診断画面に認証情報を埋め込まず、外部ページからの埋め込みも拒否する。
-function serveLocalPreview(env) {
+// 画面に認証情報を埋め込まず、外部ページからの埋め込みも拒否する。
+function serveWebUi(env, requireToken) {
   const nonce = crypto.randomUUID();
   const html = previewPage.replace("LOCAL_SCRIPT_NONCE", nonce)
-    .replace("LOCAL_SEMANTIC_ENABLED", String(semanticEnabled(env)));
+    .replace("LOCAL_SEMANTIC_ENABLED", String(semanticEnabled(env)))
+    .replace("WEB_UI_REQUIRE_TOKEN", String(requireToken))
+    .replace("WEB_UI_CONTENT_VISIBILITY", requireToken ? " hidden" : "");
   return new Response(html, {
     headers: {
       "content-type": "text/html; charset=utf-8",
       "cache-control": "no-store",
       "referrer-policy": "no-referrer",
       "x-content-type-options": "nosniff",
-      "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-"
-        + nonce + "'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+      "content-security-policy": "default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'nonce-"
+        + nonce + "'; img-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
     },
   });
 }
@@ -131,7 +150,17 @@ async function requireOriginal(env, id) {
 
 // 原本の参照リンクと索引処理状態をまとめて返す。
 async function describeRegistration(env, url, object, statuses) {
-  return { ...await describeOriginal(env, url, object), ...statuses, ...await importReference(env, url, object, true) };
+  return { ...await describeOriginal(env, url, object), ...statuses, ...await noteContext(env, url, object, true) };
+}
+
+// 取り込み元の情報と、添付から参照できるメモを同じAPIで返す。
+async function noteContext(env, url, object, expanded) {
+  const format = object.customMetadata?.noteFormat;
+  const [imported, parents] = await Promise.all([
+    importReference(env, url, object, expanded),
+    parentNotes(env, url, object.key),
+  ]);
+  return { ...imported, ...parents, ...(format ? { noteFormat: format } : {}) };
 }
 
 // HTTPとMCPで同じ索引状態を返し、設定済みの意味索引も扱う。
@@ -165,7 +194,7 @@ async function registerAttachment(env, context, url, file) {
 }
 
 // 検索結果に現在も取得できる原本へのリンクを付ける。
-async function searchOriginals(env, url, args) {
+async function searchOriginals(env, url, args, includeLibrary = false) {
   const query = validateSearchQuery(args?.query);
   const mode = args?.mode ?? (semanticEnabled(env) ? "hybrid" : "text");
   if (!["text", "semantic", "hybrid"].includes(mode)) {
@@ -183,7 +212,8 @@ async function searchOriginals(env, url, args) {
       if (error instanceof RequestError) console.warn(error.message);
     }
   }
-  const results = await resolveSearchLinks(env, url, [...exact, ...semantic]);
+  const matches = await resolveSearchLinks(env, url, [...exact, ...semantic]);
+  const results = includeLibrary ? await describeLibraryMatches(env, url, matches) : matches;
   return semanticUnavailable ? { results, semanticUnavailable } : { results };
 }
 
@@ -200,7 +230,7 @@ async function resolveSearchLinks(env, url, matches) {
     const timing = matchType ? { startSeconds, endSeconds, matchType } : {};
     const reference = location ? { location } : {};
     return object ? {
-      ...await describeOriginal(env, url, object), excerpt, ...timing, ...reference, ...await importReference(env, url, object),
+      ...await describeOriginal(env, url, object), excerpt, ...timing, ...reference, ...await noteContext(env, url, object, false),
     } : null;
   }));
   return results.filter(Boolean);
@@ -227,7 +257,7 @@ async function handleMcp(request, env, context, url) {
       return reply({
         protocolVersion: MCP_VERSION,
         capabilities: { tools: {} },
-        serverInfo: { name: "oboyucho", version: "0.1.0" },
+        serverInfo: { name: "MitamaPokke", version: "0.1.0" },
       });
     case "ping":
       return reply({});
@@ -274,9 +304,19 @@ export default {
   async fetch(request, env, context) {
     const url = new URL(request.url);
     try {
+      if (request.method === "GET" && (url.pathname === "/ui.js" || url.pathname === "/ui.css")) {
+        if (!webUiEnabled(env, url) && !localPreviewEnabled(env, url)) return new Response(null, { status: 404 });
+        const script = url.pathname === "/ui.js";
+        return new Response(script ? webScript : webStyles, { headers: {
+          "content-type": script ? "text/javascript; charset=utf-8" : "text/css; charset=utf-8",
+          "cache-control": "no-cache",
+          "x-content-type-options": "nosniff",
+        } });
+      }
       if (request.method === "GET" && url.pathname === "/") {
-        if (localPreviewEnabled(env, url)) return serveLocalPreview(env);
-        return new Response("oboyucho — 添付ファイル登録の検証環境\n", {
+        const requireToken = webUiEnabled(env, url);
+        if (requireToken || localPreviewEnabled(env, url)) return serveWebUi(env, requireToken);
+        return new Response("MitamaPokke — 添付ファイル登録の検証環境\n", {
           headers: { "content-type": "text/plain; charset=utf-8" },
         });
       }
@@ -289,6 +329,37 @@ export default {
       if (url.pathname.startsWith("/api/keep/") || /^\/api\/imports(?:\/|$)/.test(url.pathname)) {
         if (!authorizedHttpApi(request, env, url)) return new Response(null, { status: 401 });
         return await handleNoteImport(request, env, url);
+      }
+      if (url.pathname === "/api/library/sync" && request.method === "POST") {
+        if (!authorizedHttpApi(request, env, url)) return new Response(null, { status: 401 });
+        return Response.json(await syncLibrary(env), { headers: { "cache-control": "no-store" } });
+      }
+      if (url.pathname === "/api/library" && request.method === "GET") {
+        if (!authorizedHttpApi(request, env, url)) return new Response(null, { status: 401 });
+        return Response.json(await listLibrary(env, url.searchParams, url), { headers: { "cache-control": "no-store" } });
+      }
+      const libraryRoute = /^\/api\/library\/([a-f0-9]{32}|[a-f0-9]{64})$/.exec(url.pathname);
+      if (libraryRoute && request.method === "PATCH") {
+        if (!authorizedHttpApi(request, env, url)) return new Response(null, { status: 401 });
+        return Response.json(await updateLibraryItem(request, env, libraryRoute[1]));
+      }
+      if (request.method === "POST" && url.pathname === "/api/notes") {
+        if (!authorizedHttpApi(request, env, url)) return new Response(null, { status: 401 });
+        const { note, images } = await saveWebNote(request, env);
+        await Promise.all(images.map((image) => originalIndexStatuses(env, image, context)));
+        return Response.json(await acceptRegistration(env, context, url, note), { status: 201 });
+      }
+      const noteRoute = /^\/api\/notes\/([a-f0-9]{32}|[a-f0-9]{64})$/.exec(url.pathname);
+      if (request.method === "GET" && noteRoute) {
+        if (!authorizedHttpApi(request, env, url)) return new Response(null, { status: 401 });
+        return Response.json(await loadWebNote(env, url, noteRoute[1]), { headers: { "cache-control": "no-store" } });
+      }
+      if (request.method === "PATCH" && noteRoute) {
+        if (!authorizedHttpApi(request, env, url)) return new Response(null, { status: 401 });
+        const original = await requireOriginal(env, noteRoute[1]);
+        const saved = await saveNoteEdit(request, env, original);
+        await scheduleSemanticIndex(env, context, original);
+        return Response.json(saved, { headers: { "cache-control": "no-store" } });
       }
       if (request.method === "POST" && url.pathname === "/api/files") {
         if (!authorizedHttpApi(request, env, url)) return new Response(null, { status: 401 });
@@ -312,7 +383,7 @@ export default {
         } catch {
           throw new RequestError(400, "検索語をJSONで指定してください。");
         }
-        return Response.json(await searchOriginals(env, url, args), {
+        return Response.json(await searchOriginals(env, url, args, args?.includeLibrary === true), {
           headers: { "cache-control": "no-store" },
         });
       }

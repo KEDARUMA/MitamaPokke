@@ -1,5 +1,6 @@
 import { RequestError } from "./originals.js";
 import { readImportedSections } from "./imported-notes.js";
+import { searchableOriginal } from "./library-store.js";
 
 // 途中で止まった処理の再実行を許すまでの時間。
 const INDEX_LEASE_MS = 5 * 60 * 1000;
@@ -149,6 +150,7 @@ export async function findIndexedText(env, query) {
       FROM original_text AS text
       JOIN original_index AS state ON state.original_id = text.original_id
       WHERE state.state = 'indexed' AND instr(lower(text.body), lower(?)) > 0
+        AND ${searchableOriginal("text.original_id")}
     )
     SELECT original_id AS id, substr(body, max(1, hit - 40), 200) AS excerpt, page
     FROM matches

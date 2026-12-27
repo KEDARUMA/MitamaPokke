@@ -1,6 +1,7 @@
 import { getMimeType } from "@zip.js/zip.js/mime-types";
 import { entryBytes, entryPath, IMPORT_ATTACHMENT_LIMIT, invalidZip, openImportZip } from "./import-archive.js";
 import { RequestError, originalId, saveOriginal } from "./originals.js";
+import { attachmentStatements } from "./note-attachments.js";
 
 // Keepの正本はGoogle TakeoutのメモJSONから読み取る。
 const MAX_NOTE_BYTES = 1024 * 1024;
@@ -90,9 +91,10 @@ async function storeKeepNote(env, archive, path, importId) {
   ].filter(Boolean).join("\n\n");
   const original = await saveOriginal(env, id, new TextEncoder().encode(text),
     (title.trim() || "Google Keep メモ") + ".txt", "text/plain", { source: "google-keep" });
-  const saved = await env.DB.prepare(`
-    INSERT INTO keep_notes (id, first_import_id, metadata) VALUES (?, ?, ?) ON CONFLICT DO NOTHING
-    RETURNING first_import_id
-  `).bind(id, importId, JSON.stringify(metadata)).first();
-  return { original, attachments, duplicate: !saved };
+  const [saved] = await env.DB.batch([
+    env.DB.prepare("INSERT OR IGNORE INTO keep_notes (id, first_import_id, metadata) VALUES (?, ?, ?)")
+      .bind(id, importId, JSON.stringify(metadata)),
+    ...attachmentStatements(env.DB, id, attachments),
+  ]);
+  return { original, attachments, duplicate: saved.meta.changes === 0 };
 }

@@ -1,4 +1,5 @@
 import { describeOriginal, saveOriginal } from "./originals.js";
+import { attachmentStatements } from "./note-attachments.js";
 
 // 同じノートやページが見つかったら、初回に保存した原本と添付を使う。
 export async function storeImportedNote(env, job, note) {
@@ -14,15 +15,18 @@ export async function storeImportedNote(env, job, note) {
   if (searchTextKey) await env.ORIGINALS.put(searchTextKey, JSON.stringify(note.sections), { onlyIf: { etagDoesNotMatch: "*" } });
   const metadata = searchTextKey ? { source: job.source, searchTextKey } : { source: job.source };
   const original = await saveOriginal(env, note.id, note.bytes, note.fileName, note.mimeType, metadata);
-  const saved = await env.DB.prepare(`
-    INSERT INTO imported_notes (id, first_import_id, metadata) VALUES (?, ?, ?) ON CONFLICT DO NOTHING
-    RETURNING first_import_id
-  `).bind(note.id, job.id, JSON.stringify({ ...note.metadata, attachments })).first();
-  return { original, attachments, duplicate: !saved };
+  const [saved] = await env.DB.batch([
+    env.DB.prepare("INSERT OR IGNORE INTO imported_notes (id, first_import_id, metadata) VALUES (?, ?, ?)")
+      .bind(note.id, job.id, JSON.stringify({ ...note.metadata, attachments })),
+    ...attachmentStatements(env.DB, note.id, attachments),
+  ]);
+  return { original, attachments, duplicate: saved.meta.changes === 0 };
 }
 
 // PDFの原本を変換せず、保存したページ別テキストを索引化に再利用する。
 export async function readImportedSections(env, object) {
+  const edit = await env.DB.prepare("SELECT search_text FROM note_edits WHERE original_id = ?").bind(object.key).first();
+  if (edit) return [{ text: edit.search_text }];
   const key = object.customMetadata?.searchTextKey;
   if (!key) return null;
   const derived = await env.ORIGINALS.get(key);
