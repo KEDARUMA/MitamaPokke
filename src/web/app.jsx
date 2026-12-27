@@ -1,13 +1,19 @@
 import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { Button } from "@heroui/react";
 import { startWorkspace } from "./workspace.js";
+import brandIcon from "../../assets/mitamapokke-icon.svg";
 
 // 認証が済んだ後に表示する既存の資料ワークスペース。
 function App() {
   const requireToken = document.body.dataset.requireToken === "true";
   const [sidebarOpen, setSidebarOpen] = useState(true);
-  useEffect(() => { queueMicrotask(startWorkspace); }, []);
+  const [documentMenuHost] = useState(() => document.createElement("div"));
+  useEffect(() => {
+    document.getElementById("app").append(documentMenuHost);
+    queueMicrotask(startWorkspace);
+  }, [documentMenuHost]);
   return (
     <>
       <IconDefinitions />
@@ -15,9 +21,10 @@ function App() {
       <Login />
       <main id="app" hidden={requireToken}>
         <LibraryWorkspace sidebarOpen={sidebarOpen} />
-        <RegisterDialog />
         <SettingsDialog />
         <NoteDialog />
+        <DocumentInformationDialog />
+        {createPortal(<DocumentMenu />, documentMenuHost)}
       </main>
     </>
   );
@@ -31,6 +38,10 @@ function IconDefinitions() {
         <path d={"m15 15 4.5 4.5"} />
       </symbol>
       <symbol id={"icon-close"} viewBox={"0 0 24 24"}><path d={"m6 6 12 12M18 6 6 18"} /></symbol>
+      <symbol id="icon-info" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="9" />
+        <path d="M12 11v5m0-8h.01" />
+      </symbol>
       <symbol id="icon-sidebar" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2" /><path d="M9.5 5v14" /></symbol>
       <symbol id={"icon-cards"} viewBox={"0 0 24 24"}>
         <rect x={"4"} y={"4"} width={"6.5"} height={"6.5"} rx={"1"} />
@@ -56,6 +67,12 @@ function IconDefinitions() {
       <symbol id={"icon-notes"} viewBox={"0 0 24 24"}>
         <path d={"M6 3h8l4 4v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z"} />
         <path d={"M14 3v5h4M8 12h6m-6 4h6"} />
+      </symbol>
+      <symbol id="icon-file" viewBox="0 0 24 24">
+        <path d="M6 3h8l4 4v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM14 3v5h4" />
+      </symbol>
+      <symbol id="icon-paperclip" viewBox="0 0 24 24">
+        <path d="m9 13 6-6a2 2 0 0 1 3 3l-8 8a4 4 0 0 1-6-6l8-8a5.5 5.5 0 0 1 8 8l-8 8" />
       </symbol>
       <symbol id={"icon-tag"} viewBox={"0 0 24 24"}>
         <path d={"M4 5a1 1 0 0 1 1-1h7l8 8a1.5 1.5 0 0 1 0 2l-6 6a1.5 1.5 0 0 1-2 0l-8-8Z"} />
@@ -89,12 +106,32 @@ function IconDefinitions() {
   );
 }
 
+// ボタンのアクセシブルな名前は文字または aria-label で指定する。
+function ButtonIcon({ name }) {
+  return <svg className="ui-icon" aria-hidden="true" focusable="false"><use href={"#icon-" + name} /></svg>;
+}
+
+// サイドバーの開閉ボタンとブランドをヘッダーの先頭にまとめる。
 function Header({ sidebarOpen, onToggleSidebar }) {
   const sidebarAction = sidebarOpen ? "サイドバーを閉じる" : "サイドバーを開く";
   return (
     <header className={"site-header"}>
       <div className={"header-inner"}>
-        <span className={"brand"}>{"MitamaPokke"}</span>
+        <div className="header-brand">
+          <Button variant="ghost" isIconOnly type="button" className="icon-button" id="sidebar-toggle"
+            aria-label={sidebarAction} title={sidebarAction} aria-controls="library-sidebar"
+            aria-expanded={sidebarOpen} onPress={onToggleSidebar}>
+            <svg className="ui-icon" aria-hidden="true" focusable="false"><use href="#icon-sidebar" /></svg>
+          </Button>
+          <span className="brand" role="img" aria-label="MitamaPokke">
+            <span className="brand-icon" aria-hidden="true" dangerouslySetInnerHTML={{ __html: brandIcon }} />
+            <span className="brand-divider" aria-hidden="true" />
+            <span className="brand-wordmark" aria-hidden="true">
+              <span>MITAMA</span>
+              <span>POKKE</span>
+            </span>
+          </span>
+        </div>
         <div className={"header-tools"} id={"header-tools"} hidden>
           <form id={"search"} className={"header-search"} role={"search"}>
             <label className={"visually-hidden"} htmlFor={"query"}>{"本文を検索"}</label>
@@ -103,11 +140,6 @@ function Header({ sidebarOpen, onToggleSidebar }) {
             <Button variant="ghost" isIconOnly id={"search-button"} className={"icon-button"} type={"submit"} aria-label={"検索"} title={"検索"}><svg className={"ui-icon"} aria-hidden={"true"} focusable={"false"}><use href={"#icon-search"} /></svg></Button>
           </form>
           <div className={"header-actions"}>
-            <Button variant="ghost" isIconOnly type="button" className="icon-button" id="sidebar-toggle"
-              aria-label={sidebarAction} title={sidebarAction} aria-controls="library-sidebar"
-              aria-expanded={sidebarOpen} onPress={onToggleSidebar}>
-              <svg className="ui-icon" aria-hidden="true" focusable="false"><use href="#icon-sidebar" /></svg>
-            </Button>
             <div className={"mode layout-controls"} role={"group"} aria-label={"一覧の表示形式"}>
               <Button variant="ghost" isIconOnly type={"button"} className={"icon-button"} id={"library-cards"} aria-pressed={"true"} aria-label={"カード"} title={"カード"}><svg className={"ui-icon"} aria-hidden={"true"} focusable={"false"}><use href={"#icon-cards"} /></svg></Button>
               <Button variant="ghost" isIconOnly type={"button"} className={"icon-button"} id={"library-list"} aria-pressed={"false"} aria-label={"リスト"} title={"リスト"}><svg className={"ui-icon"} aria-hidden={"true"} focusable={"false"}><use href={"#icon-list"} /></svg></Button>
@@ -214,70 +246,6 @@ function LibraryWorkspace({ sidebarOpen }) {
   );
 }
 
-function RegisterDialog() {
-  return (
-    <dialog className={"panel"} id={"register-dialog"} aria-labelledby={"register-heading"}>
-      <div className={"dialog-heading"}>
-        <h2 id={"register-heading"}>{"資料を登録"}</h2>
-        <form method={"dialog"}><button>{"閉じる"}</button></form>
-      </div>
-      <form id={"register"}>
-        <div className={"mode"} role={"group"} aria-label={"登録する資料の種類"}>
-          <Button variant="ghost" id={"text-mode"} type={"button"} aria-pressed={"true"}>{"メモ"}</Button>
-          <Button variant="ghost" id={"file-mode"} type={"button"} aria-pressed={"false"}>{"ファイル"}</Button>
-        </div>
-        <div id={"text-fields"}>
-          <div className={"field"}>
-            <label htmlFor={"note-format"}>{"本文の形式"}</label>
-            <select id={"note-format"}>
-              <option value={"text"}>{"プレーンテキスト"}</option>
-              <option value={"markdown"}>{"Markdown"}</option>
-              <option value={"html"}>{"HTML"}</option>
-            </select>
-          </div>
-          <input type={"hidden"} id={"title"} />
-          <div className={"field"}>
-            <label htmlFor={"body"}>{"本文"}</label>
-            <textarea id={"body"} placeholder={"保存するテキストを入力"}></textarea>
-          </div>
-        </div>
-        <div id={"file-fields"} className={"file-box"} hidden>
-          <label htmlFor={"file"}>{"ファイルを選択"}</label>
-          <input id={"file"} type={"file"} disabled />
-          <p className={"hint"} id={"file-hint"}>{"上限 8 MiB。テキスト形式のファイルは本文も検索できます。"}</p>
-        </div>
-        <details id={"note-images"} className={"import-detail"}>
-          <summary>{"画像を添付"}</summary>
-          <div className={"field"}>
-            <label htmlFor={"image-files"}>{"画像ファイル"}</label>
-            <input id={"image-files"} type={"file"} accept={"image/png,image/jpeg,image/webp"} multiple />
-          </div>
-          <div className={"field"}>
-            <label htmlFor={"image-folder"}>{"画像フォルダー"}</label>
-            <input id={"image-folder"} type={"file"} webkitdirectory={""} multiple />
-            <p className={"hint"}>{"本文から参照する画像は、本文と同じフォルダーを選ぶと相対パスを保てます。"}</p>
-          </div>
-        </details>
-        <div className={"row actions"}>
-          <Button variant="primary" className={"primary"} id={"save"} type={"submit"}>{"登録"}</Button>
-          <Button variant="ghost" id={"sample"} type={"button"}>{"サンプルを入力"}</Button>
-        </div>
-      </form>
-      <p className={"status"} id={"register-status"} role={"status"}></p>
-      <article className={"receipt"} id={"receipt"} aria-label={"登録した資料"} hidden>
-        <h3 id={"receipt-name"}></h3>
-        <p className={"state"} id={"receipt-state"} role={"status"}></p>
-        <p className={"state"} id={"semantic-state"} role={"status"} hidden></p>
-        <div className={"row"}>
-          <a className={"download"} id={"receipt-download"} download>{"原本をダウンロード"}</a>
-          <Button variant="ghost" id={"retry"} type={"button"} hidden>{"索引化を再試行"}</Button>
-        </div>
-        <div id={"receipt-note"}></div>
-      </article>
-    </dialog>
-  );
-}
-
 function SettingsDialog() {
   return (
     <dialog className={"panel"} id={"settings-dialog"} aria-labelledby={"settings-heading"}>
@@ -317,11 +285,33 @@ function NoteDialog() {
     <dialog className={"panel note-dialog"} id={"document-dialog"} aria-labelledby={"document-title"}>
       <h2 className={"visually-hidden"} id={"document-title"}>{"メモ"}</h2>
       <div className={"note-sheet"}>
-        <div id={"document-body"} className={"document-body note-body"} aria-label={"メモ本文"}></div>
+        <div className="mode document-create-tabs" id="document-create-tabs" role="group" aria-label="登録する資料の種類" hidden>
+          <Button variant="ghost" id="text-mode" type="button" className="icon-label" aria-pressed="true">
+            <ButtonIcon name="notes" /> メモ
+          </Button>
+          <Button variant="ghost" id="file-mode" type="button" className="icon-label" aria-pressed="false">
+            <ButtonIcon name="file" /> ファイル
+          </Button>
+        </div>
+        <div id="file-fields" className="file-box" hidden>
+          <label htmlFor="file">ファイルを選択</label>
+          <input id="file" type="file" />
+        </div>
+        <div id="document-body" className="document-body note-body" role="textbox" aria-multiline="true" aria-label="メモ本文" />
+        <div className="field" id="document-label-field" hidden>
+          <input id="document-labels" type="text" aria-label="ラベル" placeholder="#abcd #1234" />
+        </div>
         <div id={"document-related"} className={"document-related"}></div>
-        <div id={"document-labels"} className={"label-chips"}></div>
-        <p className={"status"} id={"document-status"} role={"status"}></p>
+        <p className="status" id="document-status" role="status" />
+        <p className="status" id="document-index-status" role="status" />
       </div>
+      <section className="note-close-confirmation" id="note-close-confirmation" aria-labelledby="note-close-title" hidden>
+        <p id="note-close-title">保存せずに閉じますか？</p>
+        <div className="row">
+          <Button variant="ghost" type="button" id="note-keep-editing">編集に戻る</Button>
+          <Button variant="ghost" type="button" id="note-discard">閉じる</Button>
+        </div>
+      </section>
       <footer className={"note-footer"}>
         <div id={"note-format-tools"} className={"note-format-tools"} role={"group"} aria-label={"書式"} hidden>
           <Button variant="ghost" isIconOnly type={"button"} className={"icon-button"} data-command={"formatBlock"} data-value={"h2"} aria-label={"見出し"} title={"見出し"}><svg className={"ui-icon"} aria-hidden={"true"} focusable={"false"}><use href={"#icon-heading"} /></svg></Button>
@@ -330,49 +320,79 @@ function NoteDialog() {
           <Button variant="ghost" isIconOnly type={"button"} className={"icon-button"} data-command={"insertUnorderedList"} aria-label={"箇条書き"} title={"箇条書き"}><svg className={"ui-icon"} aria-hidden={"true"} focusable={"false"}><use href={"#icon-bullets"} /></svg></Button>
         </div>
         <div className={"note-actions"}>
-          <Button variant="ghost" type={"button"} id={"document-cancel"} hidden>{"キャンセル"}</Button>
-          <Button variant="primary" type={"button"} id={"document-save"} className={"primary icon-label"} hidden>
-            <svg className={"ui-icon"} aria-hidden={"true"} focusable={"false"}><use href={"#icon-check"} /></svg>
-            {"保存"}
-          </Button>
-          <details className={"note-menu"} id={"document-menu"}>
-            <summary aria-label={"メモのその他の操作"} title={"メモのその他の操作"}><svg className={"ui-icon"} aria-hidden={"true"} focusable={"false"}><use href={"#icon-more"} /></svg></summary>
-            <div className={"note-menu-panel"}>
-              <Button variant="ghost" type={"button"} className={"icon-label"} id={"document-edit"} hidden>
-                <svg className={"ui-icon"} aria-hidden={"true"} focusable={"false"}><use href={"#icon-edit"} /></svg>
-                {"本文を編集"}
-              </Button>
-              <div id={"document-format-field"} hidden>
-                <label htmlFor={"document-format"}>{"形式"}</label>
-                <select id={"document-format"}>
-                  <option value={"text"}>{"プレーンテキスト"}</option>
-                  <option value={"markdown"}>{"Markdown"}</option>
-                  <option value={"html"}>{"HTML"}</option>
-                </select>
-              </div>
-              <dl id={"document-meta"}></dl>
-              <a className={"download icon-label"} id={"document-download"} hidden>
-                <svg className={"ui-icon"} aria-hidden={"true"} focusable={"false"}><use href={"#icon-download"} /></svg>
-                {"原本をダウンロード"}
-              </a>
-              <details id={"document-label-editor"} hidden>
-                <summary>{"ラベルを編集"}</summary>
-                <div id={"document-label-buttons"} className={"label-chips"}></div>
-                <form id={"document-label-form"}>
-                  <label htmlFor={"document-label"}>{"ラベルを追加"}</label>
-                  <div className={"search-row"}>
-                    <input id={"document-label"} maxLength={"100"} required />
-                    <Button variant="ghost" type={"submit"}>{"追加"}</Button>
-                  </div>
-                </form>
-              </details>
-              <Button variant="ghost" type={"button"} className={"icon-label"} id={"document-trash"} hidden></Button>
-            </div>
-          </details>
-          <Button variant="ghost" type={"button"} id={"document-close"}>{"閉じる"}</Button>
+          <button type="button" className="icon-button" id="document-more"
+            aria-label="メニュー" title="メニュー" aria-controls="document-menu" aria-expanded="false">
+            <ButtonIcon name="more" />
+          </button>
+          <button type="button" className="primary icon-button" id="document-save"
+            aria-label="保存" title="保存" hidden>
+            <ButtonIcon name="check" />
+          </button>
+          <button type="button" className="icon-button" id="document-close"
+            aria-label="閉じる" title="閉じる">
+            <ButtonIcon name="close" />
+          </button>
         </div>
       </footer>
     </dialog>
+  );
+}
+
+// ファイル情報を操作メニューから独立したダイアログに表示する。
+function DocumentInformationDialog() {
+  return (
+    <dialog className="panel document-information-dialog" id="document-information-dialog" aria-labelledby="document-information-title">
+      <div className="dialog-heading">
+        <h2 id="document-information-title">インフォメーション</h2>
+        <form method="dialog">
+          <button type="submit" className="icon-button" aria-label="閉じる" title="閉じる">
+            <ButtonIcon name="close" />
+          </button>
+        </form>
+      </div>
+      <dl id="document-meta" />
+      <div id="document-information-source" />
+      <p className="status" id="document-information-status" role="status" />
+    </dialog>
+  );
+}
+
+// メモを開いている場合と一覧から開いた場合で、同じ操作メニューを使う。
+function DocumentMenu() {
+  return (
+    <div className="note-menu-panel" id="document-menu" popover="auto" role="group" aria-label="メニュー">
+      <div id="document-format-field" hidden>
+        <label htmlFor="document-format">形式</label>
+        <select id="document-format">
+          <option value="text">プレーンテキスト</option>
+          <option value="markdown">Markdown</option>
+          <option value="html">HTML</option>
+        </select>
+      </div>
+      <Button variant="ghost" type="button" className="icon-label" id="document-information"
+        aria-haspopup="dialog" aria-controls="document-information-dialog">
+        <ButtonIcon name="info" /> インフォメーション
+      </Button>
+      <a className="download icon-label" id="document-download" hidden>
+        <ButtonIcon name="download" /> 原本をダウンロード
+      </a>
+      <details id="note-images" className="import-detail" hidden>
+        <summary><ButtonIcon name="paperclip" /> 画像を添付</summary>
+        <div className="field">
+          <label htmlFor="image-files">画像ファイル</label>
+          <input id="image-files" type="file" accept="image/png,image/jpeg,image/webp" multiple />
+        </div>
+        <div className="field">
+          <label htmlFor="image-folder">画像フォルダー</label>
+          <input id="image-folder" type="file" webkitdirectory="" multiple />
+        </div>
+      </details>
+      <Button variant="ghost" id="retry" type="button" className="icon-label" hidden>
+        <ButtonIcon name="restore" /> <span id="retry-label">索引化を再試行</span>
+      </Button>
+      <Button variant="ghost" type="button" className="icon-label" id="document-trash" hidden />
+      <p className="status" id="document-menu-status" role="status" />
+    </div>
   );
 }
 

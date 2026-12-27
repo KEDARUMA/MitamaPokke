@@ -1,4 +1,4 @@
-import { mkdir, readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -17,13 +17,30 @@ await build({
   minify: true,
   platform: "browser",
   jsx: "automatic",
+  loader: { ".svg": "text" },
   define: { "process.env.NODE_ENV": '"production"' },
 });
 const css = spawnSync(process.execPath, [
   resolve(dirname(cliPackage), bin.tailwindcss),
   "--input", "src/web/preview.css",
-  "--output", directory + "/app.css.txt",
+  "--output", "-",
   "--minify",
-], { stdio: "inherit" });
+], { stdio: ["ignore", "pipe", "inherit"], encoding: "utf8" });
 if (css.error) throw css.error;
 if (css.status !== 0) process.exit(css.status ?? 1);
+
+// ロゴの文字だけを収録したフォントとライセンスをCSSに同梱する。
+const [brandFont, brandFontLicense] = await Promise.all([
+  readFile(new URL("../assets/fonts/jost-mitamapokke.woff2", import.meta.url), "base64"),
+  readFile(new URL("../assets/fonts/Jost-OFL.txt", import.meta.url), "utf8"),
+]);
+await writeFile(directory + "/app.css.txt", `${css.stdout}
+/*! ${brandFontLicense.trim()} */
+@font-face {
+  font-family: "Jost";
+  src: url("data:font/woff2;base64,${brandFont}") format("woff2");
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+}
+`);

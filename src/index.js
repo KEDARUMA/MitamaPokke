@@ -90,12 +90,15 @@ function authorizedApi(request, env) {
   return matchesBearer(request, env.POC_API_TOKEN);
 }
 
-// 明示的に起動したループバックの検証画面だけを有効にする。
+// ローカルプレビューはループバックと指定済みのLAN用HTTPSオリジンに限る。
 function localPreviewEnabled(env, url) {
-  return env.LOCAL_WEB_PREVIEW === "1" && url.protocol === "http:" && url.hostname === "127.0.0.1";
+  return env.LOCAL_WEB_PREVIEW === "1" && (
+    (url.hostname === "127.0.0.1" && (url.protocol === "http:" || url.protocol === "https:"))
+    || (url.protocol === "https:" && url.origin === env.LOCAL_WEB_PREVIEW_ORIGIN)
+  );
 }
 
-// WebのトークンはHTTPSと、検証用に明示したループバックでだけ使う。
+// WebのトークンはHTTPSと、ローカルプレビューのHTTPで使える。
 function webUiEnabled(env, url) {
   return (env.WEB_UI_TOKEN?.length ?? 0) >= 32
     && (url.protocol === "https:" || localPreviewEnabled(env, url));
@@ -104,7 +107,7 @@ function webUiEnabled(env, url) {
 // Web向けのトークンはHTTP APIに限り、従来のMCP認証から分離する。
 function authorizedHttpApi(request, env, url) {
   if (authorizedApi(request, env)) return true;
-  if (webUiEnabled(env, url)) return matchesBearer(request, env.WEB_UI_TOKEN);
+  if (webUiEnabled(env, url) && matchesBearer(request, env.WEB_UI_TOKEN)) return true;
   return localPreviewEnabled(env, url)
     && request.headers.get("sec-fetch-site") === "same-origin"
     && request.headers.get("sec-fetch-mode") === "same-origin"
@@ -125,7 +128,7 @@ function serveWebUi(env, requireToken) {
       "referrer-policy": "no-referrer",
       "x-content-type-options": "nosniff",
       "content-security-policy": "default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'nonce-"
-        + nonce + "'; img-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+        + nonce + "'; img-src 'self'; font-src data:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
     },
   });
 }
@@ -314,8 +317,8 @@ export default {
         } });
       }
       if (request.method === "GET" && url.pathname === "/") {
-        const requireToken = webUiEnabled(env, url);
-        if (requireToken || localPreviewEnabled(env, url)) return serveWebUi(env, requireToken);
+        if (localPreviewEnabled(env, url)) return serveWebUi(env, false);
+        if (webUiEnabled(env, url)) return serveWebUi(env, true);
         return new Response("MitamaPokke — 添付ファイル登録の検証環境\n", {
           headers: { "content-type": "text/plain; charset=utf-8" },
         });
@@ -358,7 +361,7 @@ export default {
         if (!authorizedHttpApi(request, env, url)) return new Response(null, { status: 401 });
         const original = await requireOriginal(env, noteRoute[1]);
         const saved = await saveNoteEdit(request, env, original);
-        await scheduleSemanticIndex(env, context, original);
+        if (saved.format) await scheduleSemanticIndex(env, context, original);
         return Response.json(saved, { headers: { "cache-control": "no-store" } });
       }
       if (request.method === "POST" && url.pathname === "/api/files") {

@@ -91,12 +91,16 @@ async function waitForIndex(id, expected) {
   assert.fail("索引処理が完了しませんでした。");
 }
 
-test("Webトークンで取り込み履歴を保護し、既存のMCP認証から分離する", async (t) => {
+test("Web認証を保護し、ローカルプレビューの指定オリジンではログインを省略する", async (t) => {
   const webToken = "test-web-token-unused-outside-miniflare";
   const webAuth = { authorization: "Bearer " + webToken };
+  const mobile = "https://192.168.0.26:8787";
   const worker = new Miniflare(convertV4MiniflareOptions({
     ...workerOptions,
-    bindings: { ...workerOptions.bindings, WEB_UI_TOKEN: webToken, LOCAL_WEB_PREVIEW: "1" },
+    bindings: {
+      ...workerOptions.bindings, WEB_UI_TOKEN: webToken,
+      LOCAL_WEB_PREVIEW: "1", LOCAL_WEB_PREVIEW_ORIGIN: mobile,
+    },
   }));
   t.after(() => worker.dispose());
   await migrate(worker);
@@ -116,18 +120,28 @@ test("Webトークンで取り込み履歴を保護し、既存のMCP認証か�
   assert.match(stylesheet.headers.get("content-type"), /^text\/css/);
   assert.match(await stylesheet.text(), /\.library-card/);
 
-  const local = "http://127.0.0.1:8787";
   const sameOrigin = { "sec-fetch-site": "same-origin", "sec-fetch-mode": "same-origin" };
-  for (const origin of [base, local]) {
+  assert.equal((await worker.dispatchFetch(base + "/api/imports", { headers: sameOrigin })).status, 401);
+  for (const origin of ["http://127.0.0.1:8787", "https://127.0.0.1:8787", mobile]) {
+    const page = await worker.dispatchFetch(origin + "/");
+    assert.match(await page.text(), /data-require-token="false"/);
+    const response = await worker.dispatchFetch(origin + "/api/imports", { headers: sameOrigin });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { imports: [] });
+    const crossOriginWrite = await worker.dispatchFetch(origin + "/api/library/sync", {
+      method: "POST", headers: { ...sameOrigin, origin: base },
+    });
+    assert.equal(crossOriginWrite.status, 401);
+  }
+  for (const origin of [base, mobile]) {
     const path = origin + "/api/imports";
-    assert.equal((await worker.dispatchFetch(path, { headers: sameOrigin })).status, 401);
     assert.equal((await worker.dispatchFetch(path, { method: "POST" })).status, 401);
     assert.equal((await worker.dispatchFetch(path, { headers: { authorization: "Bearer invalid" } })).status, 401);
     const response = await worker.dispatchFetch(path, { headers: webAuth });
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), { imports: [] });
   }
-  const insecure = "http://mitamapokke.test";
+  const insecure = "http://192.168.0.26:8787";
   assert.equal((await worker.dispatchFetch(insecure + "/ui.js")).status, 404);
   assert.equal((await worker.dispatchFetch(insecure + "/api/imports", { headers: webAuth })).status, 401);
   const mcpCall = await worker.dispatchFetch(base + "/mcp", {
@@ -163,13 +177,15 @@ test("MarkdownとHTMLの原本を保持し、画像の意味検索から両方�
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jidcAAAAASUVORK5CYII=", "base64",
   ));
   const notes = [];
-  for (const [format, name, source] of [
+  for (const [format, name, source, fromEditor] of [
     ["markdown", "report.md", "# 構成の説明\n\n![同梱の画像](assets/photo.png)"],
     ["html", "report.html", '<h1>追加の説明</h1><script>検索対象外の文字</script><img src="assets/photo.png" alt="同梱の画像"><img src="https://example.test/unused.png" alt="外部画像">'],
+    ["markdown", "editor.md", '<p><strong>エディターで作成</strong></p><img src="assets/photo.png" alt="同梱の画像">', true],
   ]) {
     const form = new FormData();
     form.set("format", format);
     form.set("body", new File([source], name));
+    if (fromEditor) form.set("editor", "1");
     form.set("image:assets/photo.png", new File([image], "photo.png"));
     const request = new Request(base + "/api/notes", { method: "POST", headers: auth, body: form });
     const response = await worker.dispatchFetch(request.url, {
@@ -178,7 +194,9 @@ test("MarkdownとHTMLの原本を保持し、画像の意味検索から両方�
     const note = await response.json();
     assert.equal(response.status, 201, JSON.stringify(note));
     assert.equal(note.noteFormat, format);
-    assert.equal(await (await worker.dispatchFetch(note.downloadUrl)).text(), source);
+    const original = await (await worker.dispatchFetch(note.downloadUrl)).text();
+    if (fromEditor) assert.match(original, /^\*\*エディターで作成\*\*/);
+    else assert.equal(original, source);
     const view = base + "/api/notes/" + note.id;
     assert.equal((await worker.dispatchFetch(view)).status, 401);
     const preview = await (await worker.dispatchFetch(view, { headers: auth })).json();
@@ -221,6 +239,52 @@ test("MarkdownとHTMLの原本を保持し、画像の意味検索から両方�
   assert.match(await (await worker.dispatchFetch(notes[0].downloadUrl)).text(), /^# 構成の説明/);
   assert.deepEqual((await search("構成の説明", "text")).results, []);
   assert.equal((await search("編集後の説明", "text")).results[0].id, notes[0].id);
+});
+
+test("メモ本文とラベルを別々に保持し、同時編集ではまとめて保存する", async (t) => {
+  const worker = new Miniflare(convertV4MiniflareOptions(workerOptions));
+  t.after(() => worker.dispose());
+  await migrate(worker);
+  const form = new FormData();
+  form.set("format", "text");
+  form.set("body", new File(["元の本文"], "タグの確認.txt"));
+  form.set("labels", '#abcd #1234 #abcd #"作業 メモ"');
+  const request = new Request(base + "/api/notes", { method: "POST", headers: auth, body: form });
+  const created = await worker.dispatchFetch(request.url, {
+    method: "POST", headers: request.headers, body: await request.arrayBuffer(),
+  });
+  assert.equal(created.status, 201);
+  const { id } = await created.json();
+  const url = base + "/api/notes/" + id;
+  const read = async () => (await worker.dispatchFetch(url, { headers: auth })).json();
+  const patch = (changes) => worker.dispatchFetch(url, {
+    method: "PATCH", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify(changes),
+  });
+
+  const opened = await read();
+  assert.deepEqual(opened.nodes, [{ tag: "p", children: ["元の本文"] }]);
+  assert.deepEqual(opened.labels, ["abcd", "1234", "作業 メモ"]);
+  const saved = await patch({
+    version: opened.version, format: "text", content: "新しい本文", labels: "#作業",
+    expectedLabels: opened.labels,
+  });
+  assert.equal(saved.status, 200);
+  const { version } = await saved.json();
+  assert.equal((await patch({
+    version, format: "text", content: "競合した本文", labels: "#競合", expectedLabels: opened.labels,
+  })).status, 409);
+  const edited = await read();
+  assert.deepEqual(edited.nodes, [{ tag: "p", children: ["新しい本文"] }]);
+  assert.deepEqual(edited.labels, ["作業"]);
+  assert.equal(edited.version, version);
+
+  const filtered = await worker.dispatchFetch(base + "/api/library?" + new URLSearchParams({ label: "作業" }), { headers: auth });
+  assert.deepEqual((await filtered.json()).items.map((item) => item.id), [id]);
+  assert.equal((await patch({ version, labels: "", expectedLabels: edited.labels })).status, 200);
+  const cleared = await read();
+  assert.deepEqual(cleared.nodes, edited.nodes);
+  assert.deepEqual(cleared.labels, []);
+  assert.equal(cleared.version, version);
 });
 
 test("既存の資料を一覧化し、添付の合計サイズ・ラベル・ゴミ箱を反映する", async (t) => {
