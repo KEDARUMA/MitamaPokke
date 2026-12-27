@@ -110,7 +110,7 @@ test("Web認証を保護し、ローカルプレビューの指定オリジン�
   assert.equal(page.headers.get("cache-control"), "no-store");
   assert.match(html, /data-require-token="true"/);
   assert.match(html, /id="app" hidden/);
-  assert.match(html, /nonce="[^"]+" defer src="\/ui\.js"/);
+  assert.match(html, /nonce="[^"]+" type="module" src="\/ui\.js"/);
   assert.match(html, /href="\/ui\.css"/);
   assert.equal(html.includes(webToken), false);
   const script = await worker.dispatchFetch(base + "/ui.js");
@@ -119,6 +119,13 @@ test("Web認証を保護し、ローカルプレビューの指定オリジン�
   const stylesheet = await worker.dispatchFetch(base + "/ui.css");
   assert.match(stylesheet.headers.get("content-type"), /^text\/css/);
   assert.match(await stylesheet.text(), /\.library-card/);
+  const workerScript = await worker.dispatchFetch(base + "/ui.js?pdf=worker");
+  assert.match(workerScript.headers.get("content-type"), /^text\/javascript/);
+  assert.match(await workerScript.text(), /WorkerMessageHandler/);
+  const wasm = await worker.dispatchFetch(base + "/ui.js?pdf=wasm/openjpeg.wasm");
+  assert.equal(wasm.headers.get("content-type"), "application/wasm");
+  assert.equal(Buffer.from(await wasm.arrayBuffer()).subarray(0, 4).toString("hex"), "0061736d");
+  assert.equal((await worker.dispatchFetch(base + "/ui.js?pdf=constructor")).status, 404);
 
   const sameOrigin = { "sec-fetch-site": "same-origin", "sec-fetch-mode": "same-origin" };
   assert.equal((await worker.dispatchFetch(base + "/api/imports", { headers: sameOrigin })).status, 401);
@@ -143,6 +150,7 @@ test("Web認証を保護し、ローカルプレビューの指定オリジン�
   }
   const insecure = "http://192.168.0.26:8787";
   assert.equal((await worker.dispatchFetch(insecure + "/ui.js")).status, 404);
+  assert.equal((await worker.dispatchFetch(insecure + "/ui.js?pdf=worker")).status, 404);
   assert.equal((await worker.dispatchFetch(insecure + "/api/imports", { headers: webAuth })).status, 401);
   const mcpCall = await worker.dispatchFetch(base + "/mcp", {
     method: "POST",
@@ -285,6 +293,156 @@ test("メモ本文とラベルを別々に保持し、同時編集ではまと�
   assert.deepEqual(cleared.nodes, edited.nodes);
   assert.deepEqual(cleared.labels, []);
   assert.equal(cleared.version, version);
+});
+
+test("新規・既存メモに画像とPDFを添付し、同名の原本と本文を保持する", async (t) => {
+  const worker = new Miniflare(convertV4MiniflareOptions(workerOptions));
+  t.after(() => worker.dispose());
+  await migrate(worker);
+  const image = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jidcAAAAASUVORK5CYII=", "base64");
+  const pdf = "%PDF-1.7\n参考資料\n%%EOF\n";
+  const send = async (url, method, form) => {
+    const request = new Request(url, { method, headers: auth, body: form });
+    return worker.dispatchFetch(url, { method, headers: request.headers, body: await request.arrayBuffer() });
+  };
+  const form = new FormData();
+  form.set("format", "text");
+  form.set("body", new File(["添付するメモの本文"], "メモ.txt"));
+  form.append("attachment", new File([image], "preview.png"));
+  const created = await send(base + "/api/notes", "POST", form);
+  assert.equal(created.status, 201);
+  const { id } = await created.json();
+  const url = base + "/api/notes/" + id;
+  const read = async () => (await worker.dispatchFetch(url, { headers: auth })).json();
+  const patch = (changes, files) => {
+    const form = new FormData();
+    form.set("changes", JSON.stringify(changes));
+    for (const file of files) form.append("attachment", file);
+    return send(url, "PATCH", form);
+  };
+
+  const before = await read();
+  assert.deepEqual(before.attachments.map(({ fileName }) => fileName), ["preview.png"]);
+  const saved = await patch({ version: before.version }, [
+    new File([image], "preview.png"),
+    new File([image], "dropped.png"),
+    new File([pdf], "reference.pdf"),
+  ]);
+  assert.equal(saved.status, 200);
+  const first = await read();
+  assert.deepEqual(first.nodes, before.nodes);
+  assert.deepEqual(first.attachments.map(({ fileName }) => fileName), ["dropped.png", "preview.png", "reference.pdf"]);
+  assert.equal(first.attachments[2].mimeType, "application/pdf");
+  assert.equal(await (await worker.dispatchFetch(first.attachments[2].downloadUrl)).text(), pdf);
+  assert.deepEqual(Buffer.from(await (await worker.dispatchFetch(first.attachments[0].downloadUrl)).arrayBuffer()), image);
+
+  assert.equal((await patch({ version: before.version }, [new File([pdf], "stale.pdf")])).status, 409);
+  assert.equal((await patch({ version: first.version, labels: "#競合", expectedLabels: ["古いラベル"] },
+    [new File(["%PDF-1.7\n競合した添付\n%%EOF\n"], "conflict.pdf")])).status, 409);
+  const sync = await worker.dispatchFetch(base + "/api/library/sync", { method: "POST", headers: auth });
+  assert.equal(sync.status, 200);
+  const library = await worker.dispatchFetch(base + "/api/library", { headers: auth });
+  assert.equal((await library.json()).items.some(({ fileName }) => fileName === "conflict.pdf"), false);
+  assert.deepEqual((await read()).attachments.map(({ fileName }) => fileName), first.attachments.map(({ fileName }) => fileName));
+  const replacement = "%PDF-1.7\n別の資料\n%%EOF\n";
+  const updated = await patch({
+    version: first.version, format: "text", content: "本文と添付を一緒に保存", labels: "#資料", expectedLabels: [],
+  }, [new File([replacement], "reference.pdf")]);
+  assert.equal(updated.status, 200);
+  const last = await read();
+  assert.deepEqual(last.nodes, [{ tag: "p", children: ["本文と添付を一緒に保存"] }]);
+  assert.deepEqual(last.labels, ["資料"]);
+  const renamed = last.attachments.find(({ fileName }) => fileName === "reference (2).pdf");
+  assert.ok(renamed);
+  assert.equal(await (await worker.dispatchFetch(renamed.downloadUrl)).text(), replacement);
+
+  // 同じ原本を使う別のメモや同じメモ内の別名は残す。
+  form.set("body", new File(["別のメモの本文"], "別のメモ.txt"));
+  const second = await send(base + "/api/notes", "POST", form);
+  assert.equal(second.status, 201);
+  const secondId = (await second.json()).id;
+  const { id: imageId, path } = last.attachments.find(({ fileName }) => fileName === "preview.png");
+  const remove = (version) => worker.dispatchFetch(url, {
+    method: "PATCH", headers: { ...auth, "content-type": "application/json" },
+    body: JSON.stringify({ version, removedAttachments: [{ id: imageId, path }] }),
+  });
+  assert.equal((await remove(first.version)).status, 409);
+  assert.equal((await remove(last.version)).status, 200);
+  const detached = await read();
+  assert.equal(detached.attachments.some((file) => file.path === path), false);
+  assert.equal(detached.attachments.find((file) => file.path === "dropped.png").id, imageId);
+  assert.deepEqual(detached.nodes, last.nodes);
+  assert.deepEqual(detached.labels, last.labels);
+  const other = await worker.dispatchFetch(base + "/api/notes/" + secondId, { headers: auth });
+  assert.equal((await other.json()).attachments[0].id, imageId);
+
+  const replaced = await patch({
+    version: detached.version, removedAttachments: [{ id: renamed.id, path: renamed.path }],
+  }, [new File([replacement], "別名.pdf")]);
+  assert.equal(replaced.status, 200);
+  const final = await read();
+  assert.equal(final.attachments.some((file) => file.path === renamed.path), false);
+  assert.equal(final.attachments.find((file) => file.path === "別名.pdf").id, renamed.id);
+  assert.equal(await (await worker.dispatchFetch(renamed.downloadUrl)).text(), replacement);
+});
+
+test("ZIPなどの任意の原本を分割登録し、メモとは確定時に関連付ける", async (t) => {
+  const worker = new Miniflare(convertV4MiniflareOptions(workerOptions));
+  t.after(() => worker.dispose());
+  await migrate(worker);
+  const api = (path, method = "GET", body, headers = {}) => worker.dispatchFetch(base + path, {
+    method, headers: { ...auth, ...headers }, body,
+  });
+  const json = { "content-type": "application/json" };
+  const begin = (size, attachment, fileName = "まとめ.ZIP") => api("/api/uploads", "POST",
+    JSON.stringify({ size, fileName, mimeType: "application/zip", attachment }), json);
+  assert.equal((await begin(300_000_001, false)).status, 413);
+  const { id, partSize } = await (await begin(8 * 1024 ** 2 + 1, true)).json();
+  const path = "/api/uploads/" + id;
+  assert.equal((await api(path + "/2", "PUT", Uint8Array.of(1, 2), { "content-length": "2" })).status, 400);
+  const firstBytes = new Uint8Array(partSize);
+  firstBytes.set([0x50, 0x4b, 0x03, 0x04]);
+  const parts = [];
+  for (const [number, bytes] of [[1, firstBytes], [2, Uint8Array.of(123)]]) {
+    const response = await api(path + "/" + number, "PUT", bytes);
+    const detail = await response.json();
+    assert.equal(response.status, 200, detail.error);
+    assert.equal(detail.partNumber, number);
+    assert.equal(typeof detail.etag, "string");
+    assert.ok(detail.etag.length);
+    parts.push(detail);
+  }
+  const finish = (url, parts) => api(url, "POST", JSON.stringify({ parts }), json);
+  assert.equal((await finish(path, parts.slice(0, 1))).status, 400);
+  const finished = await finish(path, parts);
+  assert.equal(finished.status, 201, await finished.text());
+  assert.deepEqual(await (await finish(path, parts)).json(), { id });
+  await api("/api/library/sync", "POST");
+  assert.deepEqual((await (await api("/api/library")).json()).items, []);
+
+  const form = new FormData();
+  form.set("format", "text");
+  form.set("body", new File(["添付の確認"], "メモ.txt"));
+  form.append("uploadedAttachment", id);
+  form.append("attachment", new File(["ZIPのバイト列"], "小さい.zip", { type: "application/zip" }));
+  const request = new Request(base + "/api/notes", { method: "POST", body: form });
+  const note = await api("/api/notes", "POST", await request.arrayBuffer(), Object.fromEntries(request.headers));
+  assert.equal(note.status, 201);
+  const details = await (await api("/api/notes/" + (await note.json()).id)).json();
+  assert.deepEqual(details.attachments.map(({ fileName }) => fileName), ["まとめ.ZIP", "小さい.zip"]);
+  const [attachment] = details.attachments;
+  const savedBytes = new Uint8Array(await (await worker.dispatchFetch(attachment.downloadUrl)).arrayBuffer());
+  assert.deepEqual(savedBytes.subarray(0, 4), firstBytes.subarray(0, 4));
+  assert.equal(savedBytes.at(-1), 123);
+  assert.equal(attachment.size, partSize + 1);
+
+  const empty = await (await begin(0, false, "空ファイル.zip")).json();
+  const standalone = await finish("/api/uploads/" + empty.id, []);
+  assert.equal(standalone.status, 201);
+  assert.equal((await standalone.json()).size, 0);
+  const aborted = await (await begin(128, false)).json();
+  assert.equal((await api("/api/uploads/" + aborted.id, "DELETE")).status, 200);
+  assert.equal((await finish("/api/uploads/" + aborted.id, [])).status, 404);
 });
 
 test("既存の資料を一覧化し、添付の合計サイズ・ラベル・ゴミ箱を反映する", async (t) => {
@@ -480,6 +638,55 @@ test("HTTP登録も原本を返し、署名の改変と期限切れを拒否す�
   const expired = new URL(receipt.downloadUrl);
   expired.searchParams.set("expires", "1");
   assert.equal((await runtime.dispatchFetch(expired)).status, 403);
+});
+
+test("署名付きプレビューはPDFをインライン表示し、動画の範囲取得に対応する", async () => {
+  const register = async (fileName, type, body) => {
+    const response = await runtime.dispatchFetch(base + "/api/files", {
+      method: "POST", headers: { ...auth, "x-file-name": encodeURIComponent(fileName), "content-type": type }, body,
+    });
+    assert.equal(response.status, 201);
+    const data = await response.json();
+    const preview = new URL(data.downloadUrl);
+    preview.searchParams.set("preview", "1");
+    return { preview, download: data.downloadUrl };
+  };
+  const pdfBytes = "%PDF-1.7\npreview\n%%EOF";
+  const pdf = await register("確認.pdf", "application/octet-stream", pdfBytes);
+  const viewed = await runtime.dispatchFetch(pdf.preview);
+  assert.equal(viewed.status, 200);
+  assert.equal(viewed.headers.get("content-type"), "application/pdf");
+  assert.match(viewed.headers.get("content-disposition"), /^inline;/);
+  assert.equal(await viewed.text(), pdfBytes);
+  const head = await runtime.dispatchFetch(pdf.preview, { method: "HEAD" });
+  assert.equal(head.status, 200);
+  assert.equal(head.headers.get("content-length"), String(pdfBytes.length));
+  assert.equal(await head.text(), "");
+  const raw = await runtime.dispatchFetch(pdf.download);
+  assert.match(raw.headers.get("content-disposition"), /^attachment;/);
+  await raw.body.cancel();
+
+  const movie = await register("動画.mp4", "video/mp4", "abcdefgh");
+  for (const [range, contentRange, expected] of [
+    ["bytes=1-3", "bytes 1-3/8", "bcd"],
+    ["bytes=-2", "bytes 6-7/8", "gh"],
+    ["bytes=0-", "bytes 0-7/8", "abcdefgh"],
+  ]) {
+    const partial = await runtime.dispatchFetch(movie.preview, { headers: { range } });
+    assert.equal(partial.status, 206);
+    assert.equal(partial.headers.get("content-range"), contentRange);
+    assert.equal(partial.headers.get("content-length"), String(expected.length));
+    assert.equal(await partial.text(), expected);
+  }
+  const invalid = await runtime.dispatchFetch(movie.preview, { headers: { range: "bytes=9-" } });
+  assert.equal(invalid.status, 416);
+  assert.equal(invalid.headers.get("content-range"), "bytes */8");
+  movie.preview.searchParams.delete("signature");
+  assert.equal((await runtime.dispatchFetch(movie.preview)).status, 403);
+  const html = await register("実行不可.html", "text/html", "example");
+  assert.equal((await runtime.dispatchFetch(html.preview)).status, 415);
+  const broken = await register("壊れた.pdf", "application/pdf", "no header");
+  assert.equal((await runtime.dispatchFetch(broken.preview)).status, 415);
 });
 
 test("無認証、未許可ホスト、リダイレクト、上限超過を拒否する", async () => {

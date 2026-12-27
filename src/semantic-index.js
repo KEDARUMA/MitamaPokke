@@ -147,6 +147,7 @@ async function storeBatch(db, id, token, offset, passages) {
 
 // 原本に記録された形式から画像のデータURIに使うMIMEを選ぶ。
 function imageMimeType(object) {
+  if (object.size > 8 * 1024 ** 2) return null;
   const { fileName = "", mimeType = "" } = object.customMetadata ?? {};
   if (mimeType === "application/octet-stream") {
     return IMAGE_MIME_TYPES.get(/\.([^.]+)$/.exec(fileName.toLowerCase())?.[1]);

@@ -2,8 +2,10 @@ import { parseDocument } from "htmlparser2";
 import { marked } from "marked";
 import { entryPath } from "./import-archive.js";
 import { attachmentStatements } from "./note-attachments.js";
+import { catalogStatement } from "./library-store.js";
 import { parseNoteLabels } from "./note-labels.js";
-import { describeOriginal, originalId, readBounded, RequestError, saveOriginal } from "./originals.js";
+import { describeOriginal, originalId, readBounded, RequestError, storeOriginal } from "./originals.js";
+import { checkWebUploadSize } from "./web-uploads.js";
 
 // MarkdownとHTMLの解析は1 MiB、原本1件は8 MiB、リクエスト全体は24 MiBまでに抑える。
 const MIB = 1024 ** 2;
@@ -26,22 +28,94 @@ function readNoteLabels(value) {
   }
 }
 
-// 汎用のファイル登録とは別に、本文と画像を一件のメモとして受け付ける。
-export async function saveWebNote(request, env) {
+// 本文と添付のフォームを、共通のサイズ制限で読み取る。
+async function readNoteForm(request) {
   const contentType = request.headers.get("content-type") ?? "";
   if (!/^multipart\/form-data\s*;/i.test(contentType)) {
     throw new RequestError(415, "メモ本文をフォームから送信してください。");
   }
   if (Number(request.headers.get("content-length")) > MAX_REQUEST_BYTES) {
-    throw new RequestError(413, "メモと画像の合計は24 MiBまでです。");
+    throw new RequestError(413, "メモと添付の合計は24 MiBまでです。");
   }
   const body = await readBounded(request.body, MAX_REQUEST_BYTES);
-  let form;
   try {
-    form = await new Response(body, { headers: { "content-type": contentType } }).formData();
+    return await new Response(body, { headers: { "content-type": contentType } }).formData();
   } catch {
-    throw new RequestError(400, "メモ本文と画像を読み取れませんでした。");
+    throw new RequestError(400, "メモ本文と添付を読み取れませんでした。");
   }
+}
+
+// 同梱画像と、本文とは別にアップロードされた原本を読み取る。
+async function readNoteAttachments(form, env) {
+  const linkedImages = [];
+  const dropped = [];
+  const explicitPaths = new Set();
+  for (const [key, file] of form) {
+    const linked = key.startsWith("image:");
+    if (!linked && key !== "attachment" && key !== "uploadedAttachment") continue;
+    if (linkedImages.length + dropped.length >= 12) throw new RequestError(413, "添付は一度に12件までです。");
+    if (key === "uploadedAttachment") {
+      const object = typeof file === "string" && /^[a-f0-9]{32}$/.test(file) && await env.ORIGINALS.head(file);
+      if (object?.customMetadata.noteAttachment !== "staged") {
+        throw new RequestError(400, "添付のアップロードが完了していません。");
+      }
+      checkWebUploadSize(env, object.size);
+      let path;
+      try {
+        path = entryPath(object.customMetadata.attachmentName);
+      } catch {
+        throw new RequestError(400, "添付ファイル名を確認してください。");
+      }
+      dropped.push({ id: object.key, path, type: object.customMetadata.mimeType, object });
+      continue;
+    }
+    if (!(file instanceof File) || !file.size) throw new RequestError(400, "添付ファイルに内容がありません。");
+    if (!linked) checkWebUploadSize(env, file.size);
+    if (file.size > MAX_FILE_BYTES) throw new RequestError(413, "添付1件の上限は8 MiBです。");
+    let path;
+    try {
+      path = entryPath(linked ? key.slice("image:".length) : file.name);
+    } catch {
+      throw new RequestError(400, "添付ファイル名を確認してください。");
+    }
+    if (path.length > (linked ? 512 : 480) || (linked && explicitPaths.has(path))) {
+      throw new RequestError(400, "添付ファイル名が長すぎるか、重複しています。");
+    }
+    const data = new Uint8Array(await file.arrayBuffer());
+    const pdf = data.subarray(0, 5).toHex() === "255044462d";
+    const image = imageType(data);
+    if (linked && !image) throw new RequestError(415, "同梱画像はPNG・JPEG・WebPに対応しています。");
+    const type = image ?? (pdf ? "application/pdf" : file.type);
+    const attachment = { id: await digest(data), path, data, type };
+    if (linked) {
+      explicitPaths.add(path);
+      linkedImages.push(attachment);
+    } else {
+      dropped.push(attachment);
+    }
+  }
+  return [...linkedImages, ...dropped];
+}
+
+// 同名の既存添付は上書きせず、同じ内容の再送は重複登録しない。
+function newAttachmentPaths(uploads, existing = []) {
+  const paths = new Map(existing.map(({ path, id }) => [path, id]));
+  const additions = [];
+  for (const upload of uploads) {
+    let path = upload.path;
+    for (let suffix = 2; paths.has(path) && paths.get(path) !== upload.id; suffix += 1) {
+      path = upload.path.replace(/(\.[^./]+)?$/, ` (${suffix})$1`);
+    }
+    if (paths.has(path)) continue;
+    paths.set(path, upload.id);
+    additions.push({ ...upload, path });
+  }
+  return additions;
+}
+
+// 汎用のファイル登録とは別に、本文と添付を一件のメモとして受け付ける。
+export async function saveWebNote(request, env) {
+  const form = await readNoteForm(request);
   const format = form.get("format");
   const labels = form.has("labels") ? readNoteLabels(form.get("labels")) : [];
   const mimeType = Object.hasOwn(MIME_TYPES, format) ? MIME_TYPES[format] : null;
@@ -52,30 +126,13 @@ export async function saveWebNote(request, env) {
   const limit = format === "text" ? MAX_FILE_BYTES : MAX_MARKUP_BYTES;
   if (source.size > limit) throw new RequestError(413, "メモ本文は" + limit / MIB + " MiBまでです。");
   const editor = form.get("editor") === "1";
+  if (!editor) checkWebUploadSize(env, source.size);
   if (editor && source.size > MAX_EDIT_BYTES) throw new RequestError(413, "編集できる本文は128 KiBまでです。");
   const originalBytes = await source.arrayBuffer();
   const input = decodeBody(originalBytes);
   const fileName = source.name.replace(/[\/\\\x00-\x1f\x7f]/g, "_").slice(0, 120).toWellFormed();
-  const images = new Map();
-  for (const [key, file] of form) {
-    if (!key.startsWith("image:")) continue;
-    if (images.size >= 12) throw new RequestError(413, "画像は12枚まで添付できます。");
-    let path;
-    try {
-      path = entryPath(key.slice("image:".length));
-    } catch {
-      throw new RequestError(400, "同梱画像のファイルパスを確認してください。");
-    }
-    if (images.has(path) || path.length > 512 || !(file instanceof File) || !file.size) {
-      throw new RequestError(400, "同梱画像の名前と内容を確認してください。");
-    }
-    if (file.size > MAX_FILE_BYTES) throw new RequestError(413, "画像1枚の上限は8 MiBです。");
-    const data = new Uint8Array(await file.arrayBuffer());
-    const type = imageType(data);
-    if (!type) throw new RequestError(415, "添付できる画像はPNG・JPEG・WebPです。");
-    images.set(path, { id: await digest(data), path, data, type });
-  }
-  const attachments = [...images.values()];
+  const attachments = newAttachmentPaths(await readNoteAttachments(form, env));
+  const images = new Map(attachments.map((file) => [file.path, file]));
   const content = editor ? editedNoteContent(input, format, images) : input;
   const bytes = editor ? new TextEncoder().encode(content) : originalBytes;
   const projection = documentView(content, format, images);
@@ -91,18 +148,24 @@ export async function saveWebNote(request, env) {
     onlyIf: { etagDoesNotMatch: "*" },
   });
   const originals = new Map();
-  for (const { id: imageId, path, data, type } of attachments) {
+  for (const { id: imageId, path, data, type, object } of attachments) {
     if (!originals.has(imageId)) {
-      originals.set(imageId, await saveOriginal(env, imageId, data, path.split("/").at(-1), type));
+      originals.set(imageId, object ?? await storeOriginal(env, imageId, data, path.split("/").at(-1), type, {
+        noteAttachment: "staged",
+      }));
     }
   }
-  const note = await saveOriginal(env, id, bytes, fileName, mimeType, { noteFormat: format, searchTextKey });
-  const statements = attachmentStatements(env.DB, id, attachments);
+  const note = await storeOriginal(env, id, bytes, fileName, mimeType, { noteFormat: format, searchTextKey });
+  const statements = [
+    catalogStatement(env.DB, note),
+    ...[...originals.values()].map((object) => catalogStatement(env.DB, object)),
+    ...attachmentStatements(env.DB, id, attachments),
+  ];
   if (labels.length) statements.push(env.DB.prepare(
     "UPDATE library_items SET labels_override = ? WHERE id = ? AND labels_override IS NULL",
   ).bind(JSON.stringify(labels), id));
   if (statements.length) await env.DB.batch(statements);
-  return { note, images: [...originals.values()] };
+  return { note, attachments: [...originals.values()] };
 }
 
 // ブラウザーに原本のHTMLコードを渡さず、表示に必要な要素と画像参照だけを返す。
@@ -118,7 +181,7 @@ export async function loadWebNote(env, url, id) {
       env.DB.prepare("SELECT version, format, body, size, updated_at AS updatedAt FROM note_edits WHERE original_id = ?").bind(id),
       env.DB.prepare("SELECT labels, trashedAt FROM library_documents WHERE id = ?").bind(id),
     ]),
-    noteImages(env, id),
+    noteAttachments(env, id),
   ]);
   const [edit] = edits.results;
   const [document] = documents.results;
@@ -144,6 +207,7 @@ export async function loadWebNote(env, url, id) {
 export function originalFormat(object) {
   const { noteFormat, mimeType, fileName = "" } = object?.customMetadata ?? {};
   if (noteFormat) return noteFormat;
+  if (object?.size > MAX_FILE_BYTES) return null;
   if (mimeType === MIME_TYPES.markdown || (mimeType === "application/octet-stream" && /\.m(?:d|arkdown)$/i.test(fileName))) return "markdown";
   if (mimeType === MIME_TYPES.html || (mimeType === "application/octet-stream" && /\.html?$/i.test(fileName))) return "html";
   if (mimeType === MIME_TYPES.text) return "text";
@@ -168,27 +232,41 @@ async function originalBody(env, object) {
 }
 
 // メモと同梱ファイルの関係をパス順で取得する。
-async function noteImages(env, id) {
+async function noteAttachments(env, id) {
   const { results } = await env.DB.prepare(
-    "SELECT path, attachment_id AS id FROM note_attachments WHERE note_id = ? ORDER BY path",
+    `SELECT relation.path, relation.attachment_id AS id, item.mime_type AS type
+     FROM note_attachments AS relation LEFT JOIN library_items AS item ON item.id = relation.attachment_id
+     WHERE relation.note_id = ? ORDER BY relation.path`,
   ).bind(id).all();
   return results;
 }
 
 // 編集画面のマークアップを安全な表示要素に変換し、選択した形式で保存する。
 export async function saveNoteEdit(request, env, note) {
-  if (!originalFormat(note)) throw new RequestError(415, "この資料は本文を編集できません。");
-  const bytes = await readBounded(request.body, MAX_EDIT_BYTES * 4);
+  const sourceFormat = originalFormat(note);
+  if (!sourceFormat) throw new RequestError(415, "この資料は本文を編集できません。");
+  const multipart = /^multipart\/form-data\s*;/i.test(request.headers.get("content-type") ?? "");
+  const form = multipart ? await readNoteForm(request) : null;
+  const bytes = form ? null : await readBounded(request.body, MAX_EDIT_BYTES * 4);
   let value;
   try {
-    value = JSON.parse(decodeBody(bytes));
+    value = JSON.parse(form ? form.get("changes") : decodeBody(bytes));
   } catch {
     throw new RequestError(400, "編集内容を読み取れませんでした。");
   }
-  const { format, content, version: expected, labels: labelInput, expectedLabels } = value ?? {};
-  const hasContent = format !== undefined || content !== undefined;
+  const { format: requestedFormat, content, version: expected, labels: labelInput, expectedLabels,
+    removedAttachments = [] } = value ?? {};
+  const hasContent = requestedFormat !== undefined || content !== undefined;
   const labels = labelInput === undefined ? null : readNoteLabels(labelInput);
-  if ((!hasContent && !labels) || (hasContent && (!Object.hasOwn(MIME_TYPES, format) || typeof content !== "string"))
+  const uploads = form ? await readNoteAttachments(form, env) : [];
+  if (!Array.isArray(removedAttachments) || removedAttachments.some((file) =>
+    !file || typeof file.id !== "string" || typeof file.path !== "string" || !file.path
+    || !/^(?:[0-9a-f]{32}|[0-9a-f]{64})$/.test(file.id))) {
+    throw new RequestError(400, "取り外す添付を確認してください。");
+  }
+  const changesAttachments = uploads.length || removedAttachments.length;
+  if ((!hasContent && !labels && !changesAttachments)
+      || (hasContent && (!Object.hasOwn(MIME_TYPES, requestedFormat) || typeof content !== "string"))
       || (expected !== null && !/^[0-9a-f-]{36}$/.test(expected ?? ""))) {
     throw new RequestError(400, "本文の形式と編集元を確認してください。");
   }
@@ -200,18 +278,34 @@ export async function saveNoteEdit(request, env, note) {
   const labelGuard = labels ? "AND (SELECT json(labels) FROM library_documents WHERE id = ?) = json(?)" : "";
   const labelBindings = labels ? [id, JSON.stringify(expectedLabels)] : [];
   const conflict = "別の画面でメモが更新されたか、ゴミ箱に移動されています。";
-  if (!hasContent) {
+  const snapshot = changesAttachments ? await db.prepare(`
+    SELECT edit.version, edit.format, edit.body FROM library_documents AS document
+    LEFT JOIN note_edits AS edit ON edit.original_id = document.id
+    WHERE document.id = ? AND document.trashedAt IS NULL
+  `).bind(id).first() : null;
+  if (changesAttachments && (!snapshot || snapshot.version !== expected)) throw new RequestError(409, conflict);
+  const existing = hasContent || changesAttachments ? await noteAttachments(env, id) : [];
+  // 指定されたメモと添付の関係だけを取り外す。
+  const removalKeys = new Set(removedAttachments.map(({ id, path }) => JSON.stringify([id, path])));
+  const removed = (file) => removalKeys.has(JSON.stringify([file.id, file.path]));
+  const removals = existing.filter(removed);
+  const retained = existing.filter((file) => !removed(file));
+  const additions = newAttachmentPaths(uploads, retained);
+  if (!hasContent && !additions.length && !removals.length) {
+    if (!labels) return { saved: { id, version: expected }, attachments: [] };
     const saved = await db.prepare(`
       UPDATE library_items SET labels_override = ? WHERE id = ? AND trashed_at IS NULL
         AND (SELECT version FROM note_edits WHERE original_id = ?) IS ?
         ${labelGuard}
     `).bind(JSON.stringify(labels), id, id, expected, ...labelBindings).run();
     if (!saved.meta.changes) throw new RequestError(409, conflict);
-    return { id, version: expected, labels };
+    return { saved: { id, version: expected, labels }, attachments: [] };
   }
-  if (byteSize(content) > MAX_EDIT_BYTES) throw new RequestError(413, "編集できる本文は128 KiBまでです。");
-  const images = new Map((await noteImages(env, id)).map((image) => [image.path, image]));
-  const body = editedNoteContent(content, format, images);
+  if (hasContent && byteSize(content) > MAX_EDIT_BYTES) throw new RequestError(413, "編集できる本文は128 KiBまでです。");
+  const images = new Map([...retained, ...additions].map((image) => [image.path, image]));
+  const format = requestedFormat ?? snapshot?.format ?? sourceFormat;
+  const body = hasContent ? editedNoteContent(content, format, images)
+    : snapshot.body ?? await originalBody(env, await env.ORIGINALS.get(id));
   const { text } = documentView(body, format, images);
   const size = byteSize(body);
   if (size > MAX_EDIT_BYTES || byteSize(text) > MAX_EDIT_BYTES) {
@@ -220,6 +314,15 @@ export async function saveNoteEdit(request, env, note) {
   const version = crypto.randomUUID();
   const now = Date.now();
   const guard = "EXISTS (SELECT 1 FROM note_edits WHERE original_id = ? AND version = ?)";
+  const attachments = [];
+  const originals = new Set();
+  for (const file of additions) {
+    if (originals.has(file.id)) continue;
+    originals.add(file.id);
+    attachments.push(file.object ?? await storeOriginal(env, file.id, file.data, file.path.split("/").at(-1), file.type, {
+      noteAttachment: "staged",
+    }));
+  }
   const statements = [
     db.prepare(`
       INSERT INTO note_edits (original_id, version, format, body, search_text, size, updated_at)
@@ -248,9 +351,16 @@ export async function saveNoteEdit(request, env, note) {
   if (labels) statements.push(db.prepare(
     `UPDATE library_items SET labels_override = ? WHERE id = ? AND ${guard}`,
   ).bind(JSON.stringify(labels), id, id, version));
+  statements.push(
+    ...removals.map((file) => db.prepare(
+      `DELETE FROM note_attachments WHERE note_id = ? AND path = ? AND attachment_id = ? AND ${guard}`,
+    ).bind(id, file.path, file.id, id, version)),
+    ...attachments.map((object) => catalogStatement(db, object, guard, [id, version])),
+    ...attachmentStatements(db, id, additions, guard, [id, version]),
+  );
   const [saved] = await db.batch(statements);
   if (!saved.meta.changes) throw new RequestError(409, conflict);
-  return { id, version, format, ...(labels ? { labels } : {}) };
+  return { saved: { id, version, format, ...(labels ? { labels } : {}) }, attachments };
 }
 
 // D1のサイズ制限には文字数ではなくUTF-8のバイト数を使う。
@@ -320,7 +430,8 @@ function imagePath(src, images) {
   if (!url || url.origin !== origin) return;
   try {
     const path = entryPath(decodeURIComponent(url.pathname.slice(1)));
-    if (images.has(path)) return path;
+    const type = images.get(path)?.type;
+    if (images.has(path) && (!type || type.startsWith("image/"))) return path;
   } catch {
     // 同梱ファイルに解決できない画像には代替テキストだけを使う。
   }

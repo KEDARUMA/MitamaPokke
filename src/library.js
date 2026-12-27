@@ -26,8 +26,10 @@ export async function syncLibrary(env) {
   const page = await env.ORIGINALS.list({
     limit: 64, cursor: state.cursor ?? undefined, include: ["customMetadata"],
   });
+  // 未確定のメモ添付は、メモの保存が成立したときに一覧へ追加する。
   const originals = page.objects.filter(({ key, customMetadata }) =>
-    /^(?:[a-f0-9]{32}|[a-f0-9]{64})$/.test(key) && customMetadata?.fileName && customMetadata?.mimeType);
+    /^(?:[a-f0-9]{32}|[a-f0-9]{64})$/.test(key) && customMetadata?.fileName && customMetadata?.mimeType
+    && customMetadata.noteAttachment !== "staged");
   await env.DB.batch([
     ...originals.map((object) => catalogStatement(env.DB, object)),
     env.DB.prepare(`

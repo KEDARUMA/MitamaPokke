@@ -76,7 +76,7 @@ export async function extractText(object) {
   const { fileName = "", mimeType = "" } = object.customMetadata ?? {};
   const isText = mimeType.startsWith("text/") || TEXT_APPLICATION.test(mimeType)
     || (mimeType === "application/octet-stream" && TEXT_EXTENSION.test(fileName));
-  if (!isText) {
+  if (!isText || object.size > 8 * 1024 ** 2) {
     await object.body.cancel();
     return null;
   }

@@ -10,9 +10,28 @@ import { importReference } from "./imported-notes.js";
 import { parentNotes } from "./note-attachments.js";
 import { loadWebNote, saveNoteEdit, saveWebNote } from "./web-notes.js";
 import { describeLibraryMatches, listLibrary, syncLibrary, updateLibraryItem } from "./library.js";
+import { catalogStatement } from "./library-store.js";
+import { abortWebUpload, finishWebUpload, startWebUpload, webUploadLimit, writeWebUploadPart } from "./web-uploads.js";
 import previewPage from "./local-preview.html";
 import webScript from "../dist/web/app.js.txt";
 import webStyles from "../dist/web/app.css.txt";
+import pdfWorker from "../dist/web/pdf-worker.js.txt";
+import pdfAssetData from "../dist/web/pdf-assets.json.txt";
+
+// PDFの描画用データは、ビルドで同梱したファイルだけを返す。
+const pdfAssets = JSON.parse(pdfAssetData);
+function servePdfAsset(name) {
+  const headers = { "cache-control": "no-cache", "x-content-type-options": "nosniff" };
+  if (name === "worker") {
+    headers["content-type"] = "text/javascript; charset=utf-8";
+    headers["content-security-policy"] = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'";
+    return new Response(pdfWorker, { headers });
+  }
+  if (!Object.hasOwn(pdfAssets, name)) return new Response(null, { status: 404 });
+  headers["content-type"] = name.endsWith(".wasm") ? "application/wasm"
+    : name.endsWith(".js") ? "text/javascript; charset=utf-8" : "application/octet-stream";
+  return new Response(Uint8Array.fromBase64(pdfAssets[name]), { headers });
+}
 
 // 原本IDとして受け付けるR2キーの形式。
 const ORIGINAL_ID = /^(?:[a-f0-9]{32}|[a-f0-9]{64})$/;
@@ -119,6 +138,7 @@ function serveWebUi(env, requireToken) {
   const nonce = crypto.randomUUID();
   const html = previewPage.replace("LOCAL_SCRIPT_NONCE", nonce)
     .replace("LOCAL_SEMANTIC_ENABLED", String(semanticEnabled(env)))
+    .replace("WEB_UI_UPLOAD_LIMIT", String(webUploadLimit(env) ?? ""))
     .replace("WEB_UI_REQUIRE_TOKEN", String(requireToken))
     .replace("WEB_UI_CONTENT_VISIBILITY", requireToken ? " hidden" : "");
   return new Response(html, {
@@ -128,7 +148,7 @@ function serveWebUi(env, requireToken) {
       "referrer-policy": "no-referrer",
       "x-content-type-options": "nosniff",
       "content-security-policy": "default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'nonce-"
-        + nonce + "'; img-src 'self'; font-src data:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+        + nonce + "'; img-src 'self' blob:; media-src 'self' blob:; font-src data:; worker-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
     },
   });
 }
@@ -310,6 +330,7 @@ export default {
       if (request.method === "GET" && (url.pathname === "/ui.js" || url.pathname === "/ui.css")) {
         if (!webUiEnabled(env, url) && !localPreviewEnabled(env, url)) return new Response(null, { status: 404 });
         const script = url.pathname === "/ui.js";
+        if (script && url.searchParams.has("pdf")) return servePdfAsset(url.searchParams.get("pdf"));
         return new Response(script ? webScript : webStyles, { headers: {
           "content-type": script ? "text/javascript; charset=utf-8" : "text/css; charset=utf-8",
           "cache-control": "no-cache",
@@ -348,9 +369,32 @@ export default {
       }
       if (request.method === "POST" && url.pathname === "/api/notes") {
         if (!authorizedHttpApi(request, env, url)) return new Response(null, { status: 401 });
-        const { note, images } = await saveWebNote(request, env);
-        await Promise.all(images.map((image) => originalIndexStatuses(env, image, context)));
+        const { note, attachments } = await saveWebNote(request, env);
+        await Promise.all(attachments.map((attachment) => originalIndexStatuses(env, attachment, context)));
         return Response.json(await acceptRegistration(env, context, url, note), { status: 201 });
+      }
+      if (request.method === "POST" && url.pathname === "/api/uploads") {
+        if (!authorizedHttpApi(request, env, url)) return new Response(null, { status: 401 });
+        return Response.json(await startWebUpload(request, env), { status: 201 });
+      }
+      const uploadRoute = /^\/api\/uploads\/([a-f0-9]{32})(?:\/(\d+))?$/.exec(url.pathname);
+      if (uploadRoute) {
+        if (!authorizedHttpApi(request, env, url)) return new Response(null, { status: 401 });
+        const [, id, partNumber] = uploadRoute;
+        if (request.method === "PUT" && partNumber) {
+          return Response.json(await writeWebUploadPart(request, env, id, Number(partNumber)));
+        }
+        if (request.method === "POST" && !partNumber) {
+          const original = await finishWebUpload(request, env, id);
+          if (original.customMetadata.noteAttachment === "staged") return Response.json({ id }, { status: 201 });
+          await catalogStatement(env.DB, original).run();
+          return Response.json(await acceptRegistration(env, context, url, original), { status: 201 });
+        }
+        if (request.method === "DELETE" && !partNumber) {
+          await abortWebUpload(env, id);
+          return Response.json({});
+        }
+        return new Response(null, { status: 405 });
       }
       const noteRoute = /^\/api\/notes\/([a-f0-9]{32}|[a-f0-9]{64})$/.exec(url.pathname);
       if (request.method === "GET" && noteRoute) {
@@ -360,8 +404,9 @@ export default {
       if (request.method === "PATCH" && noteRoute) {
         if (!authorizedHttpApi(request, env, url)) return new Response(null, { status: 401 });
         const original = await requireOriginal(env, noteRoute[1]);
-        const saved = await saveNoteEdit(request, env, original);
+        const { saved, attachments } = await saveNoteEdit(request, env, original);
         if (saved.format) await scheduleSemanticIndex(env, context, original);
+        await Promise.all(attachments.map((attachment) => originalIndexStatuses(env, attachment, context)));
         return Response.json(saved, { headers: { "cache-control": "no-store" } });
       }
       if (request.method === "POST" && url.pathname === "/api/files") {
@@ -410,8 +455,9 @@ export default {
         });
       }
       const id = url.pathname.slice("/files/".length);
-      if (request.method === "GET" && url.pathname.startsWith("/files/") && ORIGINAL_ID.test(id)) {
-        return await downloadOriginal(env, url, id);
+      if ((request.method === "GET" || (request.method === "HEAD" && url.searchParams.get("preview") === "1"))
+          && url.pathname.startsWith("/files/") && ORIGINAL_ID.test(id)) {
+        return await downloadOriginal(env, url, id, request);
       }
       return new Response(null, { status: 404 });
     } catch (error) {

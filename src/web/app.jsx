@@ -4,6 +4,8 @@ import { createRoot } from "react-dom/client";
 import { Button } from "@heroui/react";
 import { startWorkspace } from "./workspace.js";
 import brandIcon from "../../assets/mitamapokke-icon.svg";
+import fileIconSprite from "../../assets/file-icons/file-icons.svg";
+import playbackIconSprite from "../../assets/material-symbols/playback.svg";
 
 // 認証が済んだ後に表示する既存の資料ワークスペース。
 function App() {
@@ -17,12 +19,15 @@ function App() {
   return (
     <>
       <IconDefinitions />
+      <span className="icon-definitions" aria-hidden="true" dangerouslySetInnerHTML={{ __html: fileIconSprite }} />
+      <span className="icon-definitions" aria-hidden="true" dangerouslySetInnerHTML={{ __html: playbackIconSprite }} />
       <Header sidebarOpen={sidebarOpen} onToggleSidebar={() => setSidebarOpen((open) => !open)} />
       <Login />
       <main id="app" hidden={requireToken}>
         <LibraryWorkspace sidebarOpen={sidebarOpen} />
         <SettingsDialog />
         <NoteDialog />
+        <AttachmentPreviewDialog />
         <DocumentInformationDialog />
         {createPortal(<DocumentMenu />, documentMenuHost)}
       </main>
@@ -60,6 +65,14 @@ function IconDefinitions() {
         <circle cx={"10"} cy={"17"} r={"2"} fill={"var(--panel)"} />
       </symbol>
       <symbol id={"icon-chevron"} viewBox={"0 0 24 24"}><path d={"m6 9 6 6 6-6"} /></symbol>
+      <symbol id="icon-previous" viewBox="0 0 24 24"><path d="M6 5v14m12-13-9 6 9 6Z" /></symbol>
+      <symbol id="icon-next" viewBox="0 0 24 24"><path d="M18 5v14M6 6l9 6-9 6Z" /></symbol>
+      <symbol id="icon-open-tab" viewBox="0 0 24 24"><path d="M14 4h6v6m0-6-9 9m8 1v5H5V5h5" /></symbol>
+      <symbol id="icon-play" viewBox="0 0 24 24"><path d="m8 5 11 7-11 7Z" fill="currentColor" /></symbol>
+      <symbol id="icon-pause" viewBox="0 0 24 24"><path d="M9 5v14m6-14v14" /></symbol>
+      <symbol id="icon-volume" viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3Zm13 0a4 4 0 0 1 0 6m2-9a8 8 0 0 1 0 12" /></symbol>
+      <symbol id="icon-mute" viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3Zm13 0 5 6m0-6-5 6" /></symbol>
+      <symbol id="icon-fullscreen" viewBox="0 0 24 24"><path d="M9 5H5v4m10-4h4v4M5 15v4h4m10-4v4h-4" /></symbol>
       <symbol id={"icon-lock"} viewBox={"0 0 24 24"}>
         <rect x={"5"} y={"10"} width={"14"} height={"10"} rx={"2"} />
         <path d={"M8 10V7a4 4 0 0 1 8 0v3m-4 4v2"} />
@@ -302,6 +315,9 @@ function NoteDialog() {
           <input id="document-labels" type="text" aria-label="ラベル" placeholder="#abcd #1234" />
         </div>
         <div id={"document-related"} className={"document-related"}></div>
+        <div id="document-attachment-drop" className="attachment-drop-area" hidden>
+          <ul id="document-attachments" className="attachment-gallery" aria-label="添付ファイル" hidden />
+        </div>
         <p className="status" id="document-status" role="status" />
         <p className="status" id="document-index-status" role="status" />
       </div>
@@ -335,6 +351,99 @@ function NoteDialog() {
         </div>
       </footer>
     </dialog>
+  );
+}
+
+// 添付プレビューの前後操作は縦中央、閉じる操作は右上に置く。
+function AttachmentPreviewDialog() {
+  return (
+    <dialog id="attachment-preview" className="attachment-preview" aria-labelledby="attachment-preview-name">
+      <div className="attachment-preview-content">
+        <div className="attachment-preview-frame">
+          <div id="attachment-preview-stage" className="attachment-preview-stage" tabIndex={-1} />
+          <a id="attachment-preview-external" className="attachment-preview-external" target="_blank" rel="noopener"
+            aria-label="PDFを新しいタブで開く" title="PDFを新しいタブで開く" hidden>
+            <span className="attachment-preview-control"><ButtonIcon name="open-tab" /></span>
+          </a>
+          <button id="attachment-preview-prev" type="button"
+            className="attachment-preview-control attachment-preview-prev" aria-label="前へ" title="前へ">
+            <ButtonIcon name="previous" />
+          </button>
+          <button id="attachment-preview-next" type="button"
+            className="attachment-preview-control attachment-preview-next" aria-label="次へ" title="次へ">
+            <ButtonIcon name="next" />
+          </button>
+          <div className="attachment-preview-actions">
+            <button id="attachment-preview-close" type="button" className="attachment-preview-control"
+              aria-label="プレビューを閉じる" title="プレビューを閉じる">
+              <ButtonIcon name="close" />
+            </button>
+            <a id="attachment-preview-download" className="attachment-preview-control"
+              aria-label="原本をダウンロード" title="原本をダウンロード" hidden>
+              <ButtonIcon name="download" />
+            </a>
+          </div>
+          <div className="attachment-playback-speed-control" hidden>
+            <select className="attachment-playback-speed" aria-label="再生速度" title="再生速度" defaultValue="1">
+              <option value="0.5">0.5×</option>
+              <option value="0.75">0.75×</option>
+              <option value="1">1×</option>
+              <option value="1.25">1.25×</option>
+              <option value="1.5">1.5×</option>
+              <option value="2">2×</option>
+            </select>
+          </div>
+          <AttachmentPlaybackControls />
+        </div>
+        <AttachmentPlaybackSeek />
+        <div className="attachment-preview-caption">
+          <div id="attachment-preview-name" aria-live="polite" />
+        </div>
+      </div>
+    </dialog>
+  );
+}
+
+// 音声と動画で、縦中央の再生・一時停止をはさんで前後のスキップを置く。
+function AttachmentPlaybackControls() {
+  return (
+    <div className="attachment-playback" role="group" aria-label="再生とスキップ" hidden>
+      {[-10, 0, 10, -30, 30].map((seconds) => {
+        if (seconds === 0) {
+          return (
+            <button type="button" key={seconds} className="attachment-preview-control attachment-playback-toggle" aria-label="再生" title="再生">
+              <ButtonIcon name="play" /><ButtonIcon name="pause" />
+            </button>
+          );
+        }
+        const label = `${Math.abs(seconds)}秒${seconds < 0 ? "戻す" : "進む"}`;
+        const icon = `${seconds < 0 ? "replay" : "forward"}_${Math.abs(seconds)}`;
+        return (
+          <button type="button" key={seconds} className="attachment-preview-control" data-skip-seconds={seconds}
+            aria-label={label} title={label} disabled>
+            <ButtonIcon name={icon} />
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+// 再生位置と音量の操作はファイル名の帯とは別に置く。
+function AttachmentPlaybackSeek() {
+  return (
+    <div className="attachment-playback-bar" role="group" aria-label="再生位置と音量" hidden>
+      <span className="attachment-playback-time" />
+      <input className="attachment-playback-seek" type="range" min="0" step="any" aria-label="再生位置" />
+      <span className="attachment-playback-remaining" />
+      <button type="button" className="attachment-playback-mute" aria-label="ミュート" title="ミュート">
+        <ButtonIcon name="volume" /><ButtonIcon name="mute" />
+      </button>
+      <input className="attachment-playback-volume" type="range" min="0" max="1" step=".01" aria-label="音量" />
+      <button type="button" className="attachment-playback-fullscreen" aria-label="全画面切り替え" title="全画面切り替え">
+        <ButtonIcon name="fullscreen" />
+      </button>
+    </div>
   );
 }
 

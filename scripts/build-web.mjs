@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -16,10 +16,28 @@ await build({
   bundle: true,
   minify: true,
   platform: "browser",
+  format: "esm",
   jsx: "automatic",
   loader: { ".svg": "text" },
   define: { "process.env.NODE_ENV": '"production"' },
 });
+
+// PDFの描画に必要なWorkerとフォントなどを同じオリジンから配信する。
+const pdfDirectory = dirname(require.resolve("pdfjs-dist/package.json"));
+const pdfAssets = await Promise.all([
+  ["cmaps", /\.bcmap$|^LICENSE$/],
+  ["standard_fonts", /\.(?:ttf|pfb)$|^LICENSE_/],
+  ["iccs", /\.icc$|^LICENSE$/],
+  ["wasm", /^(?!quickjs).*(?:\.wasm|_nowasm_fallback\.js)$|^LICENSE_(?!.*QUICKJS)/],
+].map(async ([folder, names]) => {
+  const files = (await readdir(resolve(pdfDirectory, folder))).filter((file) => names.test(file));
+  return Promise.all(files.map(async (file) =>
+    [folder + "/" + file, await readFile(resolve(pdfDirectory, folder, file), "base64")]));
+}));
+await Promise.all([
+  writeFile(directory + "/pdf-worker.js.txt", await readFile(resolve(pdfDirectory, "build/pdf.worker.min.mjs"))),
+  writeFile(directory + "/pdf-assets.json.txt", JSON.stringify(Object.fromEntries(pdfAssets.flat()))),
+]);
 const css = spawnSync(process.execPath, [
   resolve(dirname(cliPackage), bin.tailwindcss),
   "--input", "src/web/preview.css",

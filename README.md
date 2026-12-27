@@ -30,6 +30,13 @@ npm run dev:preview
 
 「メモ」ではプレーンテキスト、Markdown、HTMLを選べます。「ファイル」からもUTF-8のMarkdownとHTMLをメモとして登録できます。画像はPNG・JPEG・WebPに対応し、相対パスで参照している画像は本文中に表示されます。サブフォルダーを含む場合は、本文のあるフォルダーを「画像フォルダー」で選びます。外部画像は読み込みません。意味検索が有効な環境では、添付画像の検索結果に参照元のメモが付きます。
 
+メモ本文へのドロップと「ファイル」からの登録では、ZIPを含む任意の形式を1件300 MBまで保存できます。登録容量を変える場合は起動時に指定します。容量は十進MBで、`unlimited` はアプリ側の上限を解除します。
+
+```sh
+npm run dev:preview -- --var WEB_UPLOAD_LIMIT_MB:500
+npm run dev:preview -- --var WEB_UPLOAD_LIMIT_MB:unlimited
+```
+
 新規登録と既存メモの編集は同じ画面で行います。新規登録時は「メモ」「ファイル」から選びます。「⋮」の「形式」でプレーンテキスト・Markdown・HTMLを選べます。MarkdownとHTMLでは下部の書式バーを使えます。本文の下にあるラベル欄に `#仕事 #1234` のように入力できます。ラベルは本文と別に保存され、一覧の絞り込みに使えます。保存してもメモIDと添付はそのままで、検索は更新後の本文を使います。登録時のファイルは「⋮」から原本としてダウンロードできます。
 
 ### HTTP APIを直接試す
@@ -156,7 +163,7 @@ npm run dev:documents
 - トンネルの接続先は、架空の資料だけを入れたローカル環境に分離します。MCPサーバーの認証には `POC_API_TOKEN`、原本リンクの発行には `DOWNLOAD_SIGNING_KEY` を使います。
 - `register_attachment` を使い、6形式のサンプルを実際のChatGPT会話から登録します。返されたリンクで原本を取得し、元のファイルと照合します。配信先は `FILE_DOWNLOAD_HOSTS` で管理し、既定では `files.oaiusercontent.com` と実機で確認した `sdmntprjapaneast.oaiusercontent.com` を完全一致で許可します。
 - 音声・動画はGPT-6.3 Astraで1件ずつ添付して確認しました。Excelは単独での添付を確認しました。
-- このPoCの原本上限は1ファイル8 MiBです。ダウンロードリンクは発行から10分間有効です。リンクを持つ人は期限内に原本を取得できるため、実機検証には架空の資料を使います。
+- MCPで受け取る原本の上限は1ファイル8 MiBです。ダウンロードリンクは発行から10分間有効です。リンクを持つ人は期限内に原本を取得できるため、実機検証には架空の資料を使います。
 
 [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) · [MCPのファイル入力仕様](https://developers.openai.com/plugins/reference)
 

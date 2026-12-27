@@ -1,11 +1,12 @@
 import { describeOriginal } from "./originals.js";
 
 // メモの保存と同じD1バッチに添付の関係を含める。
-export function attachmentStatements(db, noteId, attachments) {
+export function attachmentStatements(db, noteId, attachments, guard = "", bindings = []) {
   const statement = db.prepare(
-    "INSERT OR IGNORE INTO note_attachments (note_id, attachment_id, path) VALUES (?, ?, ?)",
+    `INSERT OR IGNORE INTO note_attachments (note_id, attachment_id, path)
+     SELECT ?, ?, ? ${guard && "WHERE " + guard}`,
   );
-  return attachments.map(({ id, path, fileName }) => statement.bind(noteId, id, path ?? fileName));
+  return attachments.map(({ id, path, fileName }) => statement.bind(noteId, id, path ?? fileName, ...bindings));
 }
 
 // 添付が検索に一致したとき、使われているメモをそれぞれ返す。

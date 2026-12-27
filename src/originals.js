@@ -1,4 +1,5 @@
 import { catalogStatement } from "./library-store.js";
+import { attachmentMedia } from "./attachment-types.js";
 
 // PoCでメモリに保持する原本の上限。
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
@@ -97,16 +98,26 @@ export async function originalId(attachmentId) {
   return new Uint8Array(digest).toHex();
 }
 
-// ファイル名とメディア型をダウンロード用に保持する。
-export async function saveOriginal(env, id, bytes, name, mediaType, metadata = {}) {
+// 一括保存と分割保存で、ファイル名とMIME型を同じ規則で整える。
+export function originalMetadata(name, mediaType) {
   const fileName = (name || "attachment").toWellFormed().replace(/[\u0000-\u001f\u007f/\\]/g, "_").slice(0, 120).toWellFormed();
   const type = mediaType?.split(";", 1)[0].trim().toLowerCase() ?? "";
   const mimeType = /^[\w.+-]+\/[\w.+-]+$/.test(type) ? type : "application/octet-stream";
+  return { fileName, mimeType };
+}
+
+// 原本を書き込み、一覧への登録は呼び出し元に委ねる。
+export async function storeOriginal(env, id, bytes, name, mediaType, metadata = {}) {
   const saved = await env.ORIGINALS.put(id, bytes, {
     onlyIf: { etagDoesNotMatch: "*" },
-    customMetadata: { ...metadata, fileName, mimeType },
+    customMetadata: { ...metadata, ...originalMetadata(name, mediaType) },
   });
-  const object = saved ?? await env.ORIGINALS.head(id);
+  return saved ?? await env.ORIGINALS.head(id);
+}
+
+// 通常の原本登録は保存後に一覧にも反映する。
+export async function saveOriginal(env, id, bytes, name, mediaType, metadata = {}) {
+  const object = await storeOriginal(env, id, bytes, name, mediaType, metadata);
   if (env.DB && object) await catalogStatement(env.DB, object).run();
   return object;
 }
@@ -145,7 +156,7 @@ export async function describeOriginal(env, baseUrl, object) {
 }
 
 // 検証済みの期限付きリンクだけに原本を返し、ブラウザ内での実行を避ける。
-export async function downloadOriginal(env, url, id) {
+export async function downloadOriginal(env, url, id, request) {
   const expires = url.searchParams.get("expires");
   const signature = url.searchParams.get("signature");
   if (!/^\d{1,12}$/.test(expires ?? "") || Number(expires) <= Date.now() / 1000
@@ -157,6 +168,7 @@ export async function downloadOriginal(env, url, id) {
     "HMAC", await signingKey(env), Uint8Array.fromHex(signature), payload,
   );
   if (!valid) throw new RequestError(403, "原本リンクが無効か期限切れです。");
+  if (url.searchParams.get("preview") === "1") return previewOriginal(env, id, request);
   const object = await env.ORIGINALS.get(id);
   if (!object) throw new RequestError(404, "原本が見つかりません。");
   const name = encodeURIComponent(object.customMetadata.fileName)
@@ -170,4 +182,53 @@ export async function downloadOriginal(env, url, id) {
       "x-content-type-options": "nosniff",
     },
   });
+}
+
+// ブラウザーのシークやPDF表示に必要な単一のバイト範囲を解釈する。
+function previewByteRange(header, size) {
+  const parts = /^bytes=(\d*)-(\d*)$/i.exec(header ?? "");
+  if (!parts || (!parts[1] && !parts[2])) return null;
+  const [, start, end] = parts;
+  const offset = start ? Number(start) : Math.max(0, size - Number(end));
+  const last = start && end ? Math.min(size - 1, Number(end)) : size - 1;
+  return offset <= last ? { offset, length: last - offset + 1 } : { length: 0 };
+}
+
+// 署名を検証した原本のうち、PDFとメディアだけをインラインで返す。
+async function previewOriginal(env, id, request) {
+  const metadata = await env.ORIGINALS.head(id);
+  if (!metadata) throw new RequestError(404, "原本が見つかりません。");
+  const { fileName, mimeType: storedType } = metadata.customMetadata;
+  const { kind, mimeType } = attachmentMedia(fileName, storedType);
+  if (!["pdf", "video", "audio"].includes(kind)) {
+    throw new RequestError(415, "この形式はブラウザー内で開けません。");
+  }
+  if (kind === "pdf") {
+    const prefix = metadata.size > 0 && await env.ORIGINALS.get(id, { range: { offset: 0, length: Math.min(1024, metadata.size) } });
+    if (!prefix || !new TextDecoder().decode(await prefix.arrayBuffer()).includes("%PDF-")) {
+      throw new RequestError(415, "PDFを読み取れませんでした。");
+    }
+  }
+  const { size } = metadata;
+  const name = encodeURIComponent(fileName).replace(/['()*]/g, (character) => "%" + character.charCodeAt(0).toString(16));
+  const headers = new Headers({
+    "content-type": mimeType,
+    "content-disposition": "inline; filename*=UTF-8''" + name,
+    "accept-ranges": "bytes",
+    "cache-control": "private, no-store",
+    "content-security-policy": "frame-ancestors 'none'",
+    "x-content-type-options": "nosniff",
+  });
+  const range = request.method === "GET" && !request.headers.has("if-range")
+    ? previewByteRange(request.headers.get("range"), size) : null;
+  if (range?.length === 0) {
+    headers.set("content-range", "bytes */" + size);
+    return new Response(null, { status: 416, headers });
+  }
+  headers.set("content-length", String(range?.length ?? size));
+  if (request.method === "HEAD") return new Response(null, { headers });
+  const object = await env.ORIGINALS.get(id, range ? { range } : undefined);
+  if (!object) throw new RequestError(404, "原本が見つかりません。");
+  if (range) headers.set("content-range", `bytes ${range.offset}-${range.offset + range.length - 1}/${size}`);
+  return new Response(object.body, { status: range ? 206 : 200, headers });
 }

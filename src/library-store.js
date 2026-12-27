@@ -1,9 +1,10 @@
 // 同じ原本を再登録しても、一覧で変更したラベルとゴミ箱の状態は保持する。
-export function catalogStatement(db, object) {
-  return db.prepare(
-    "INSERT OR IGNORE INTO library_items (id, file_name, mime_type, size, uploaded_at) VALUES (?, ?, ?, ?, ?)",
-  ).bind(object.key, object.customMetadata.fileName, object.customMetadata.mimeType,
-    object.size, object.uploaded.getTime());
+export function catalogStatement(db, object, guard = "", bindings = []) {
+  return db.prepare(`
+    INSERT OR IGNORE INTO library_items (id, file_name, mime_type, size, uploaded_at)
+    SELECT ?, ?, ?, ?, ? ${guard && "WHERE " + guard}
+  `).bind(object.key, object.customMetadata.fileName, object.customMetadata.mimeType,
+    object.size, object.uploaded.getTime(), ...bindings);
 }
 
 // ゴミ箱の資料と、参照元がすべてゴミ箱にある添付を検索候補から外す。
