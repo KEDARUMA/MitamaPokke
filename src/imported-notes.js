@@ -1,5 +1,6 @@
 import { describeOriginal, saveOriginal } from "./originals.js";
 import { attachmentStatements } from "./note-attachments.js";
+import { searchSourceStatements } from "./search-data.js";
 
 // 同じノートやページが見つかったら、初回に保存した原本と添付を使う。
 export async function storeImportedNote(env, job, note) {
@@ -11,14 +12,12 @@ export async function storeImportedNote(env, job, note) {
     return { original, attachments: JSON.parse(existing.metadata).attachments, duplicate: existing.first_import_id !== job.id };
   }
   const attachments = await note.saveAttachments();
-  const searchTextKey = note.sections ? "imported-note-text/" + note.id : "";
-  if (searchTextKey) await env.ORIGINALS.put(searchTextKey, JSON.stringify(note.sections), { onlyIf: { etagDoesNotMatch: "*" } });
-  const metadata = searchTextKey ? { source: job.source, searchTextKey } : { source: job.source };
-  const original = await saveOriginal(env, note.id, note.bytes, note.fileName, note.mimeType, metadata);
+  const original = await saveOriginal(env, note.id, note.bytes, note.fileName, note.mimeType, { source: job.source });
   const [saved] = await env.DB.batch([
     env.DB.prepare("INSERT OR IGNORE INTO imported_notes (id, first_import_id, metadata) VALUES (?, ?, ?)")
       .bind(note.id, job.id, JSON.stringify({ ...note.metadata, attachments })),
     ...attachmentStatements(env.DB, note.id, attachments),
+    ...searchSourceStatements(env.DB, note.id, note.sections),
   ]);
   return { original, attachments, duplicate: saved.meta.changes === 0 };
 }
@@ -27,11 +26,17 @@ export async function storeImportedNote(env, job, note) {
 export async function readImportedSections(env, object) {
   const edit = await env.DB.prepare("SELECT search_text FROM note_edits WHERE original_id = ?").bind(object.key).first();
   if (edit) return [{ text: edit.search_text }];
+  const { results } = await env.DB.prepare(`
+    SELECT content FROM search_source_chunks WHERE original_id = ? ORDER BY position
+  `).bind(object.key).all();
+  if (results.length) return JSON.parse(results.map(({ content }) => content).join(""));
   const key = object.customMetadata?.searchTextKey;
   if (!key) return null;
   const derived = await env.ORIGINALS.get(key);
   if (!derived) throw new Error("参照ページの抽出データが見つかりません。");
-  return derived.json();
+  const sections = await derived.json();
+  await env.DB.batch(searchSourceStatements(env.DB, object.key, sections));
+  return sections;
 }
 
 // 添付には通常の原本と同じ期限付きリンクを付ける。

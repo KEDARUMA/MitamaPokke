@@ -1,14 +1,72 @@
 import { formatNoteLabels } from "../note-labels.js";
+import { NOTE_MIME_TYPES, serializeEditedNote } from "../document-view.js";
 import { renderImportHistory, renderLabelNavigation, renderLibraryCards } from "./library-ui.jsx";
 import { renderPdfThumbnail } from "./pdf-thumbnail.js";
 import { setupAttachmentPreview } from "./attachment-preview.js";
-import { attachmentMedia } from "../attachment-types.js";
+import { setupRichNoteEditor } from "./rich-note-editor.js";
+import { setupShareInbox } from "./share-ui.js";
+import { renderVideoThumbnail } from "./video-thumbnail.js";
+import { attachmentDocumentFormat, attachmentMedia } from "../attachment-types.js";
 import fileIcons from "../../assets/file-icons/extensions.json";
+
+// 新規メモの保存とダウンロードに使うファイル名。
+const NOTE_FILE_NAMES = { text: "メモ.txt", markdown: "メモ.md", html: "メモ.html" };
+
+// 背景で始まり背景で終わったクリックだけを、既存の閉じる操作へ渡す。
+function setupModalBackdrop(dialog, close) {
+  let backdropPointer;
+  let backdropClick = false;
+
+  // ネイティブの背景への入力はダイアログに届くので、表示枠の外側を判定する。
+  function isBackdrop(event, point = event) {
+    if (event.target !== dialog || !dialog.matches(":modal")) return false;
+    const { top, left, right, bottom } = dialog.getBoundingClientRect();
+    return point.clientX < left || point.clientX >= right || point.clientY < top || point.clientY >= bottom;
+  }
+
+  dialog.addEventListener("pointerdown", (event) => {
+    if (!event.isPrimary) return;
+    backdropPointer = event.button === 0 && isBackdrop(event) ? event.pointerId : undefined;
+    backdropClick = false;
+  });
+  dialog.addEventListener("pointerup", (event) => {
+    if (!event.isPrimary) return;
+    backdropClick = backdropPointer === event.pointerId && isBackdrop(event);
+    backdropPointer = undefined;
+  });
+  dialog.addEventListener("pointercancel", (event) => {
+    if (backdropPointer === event.pointerId) backdropPointer = undefined;
+  });
+  dialog.addEventListener("click", (event) => {
+    const shouldClose = backdropClick && isBackdrop(event);
+    backdropClick = false;
+    if (!shouldClose) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    close.click();
+  }, { capture: true });
+
+  // 背景でのスクロール入力を止め、モーダル内のスクロールや拡大は各表示に任せる。
+  dialog.addEventListener("wheel", (event) => {
+    if (isBackdrop(event)) event.preventDefault();
+  }, { passive: false });
+  dialog.addEventListener("touchmove", (event) => {
+    if (event.touches[0] && isBackdrop(event, event.touches[0])) event.preventDefault();
+  }, { passive: false });
+  dialog.addEventListener("close", () => {
+    backdropPointer = undefined;
+    backdropClick = false;
+  });
+}
 
 // 認証、検索、編集と取り込みを既存のローカルAPIにつなぐ。
 export function startWorkspace() {
   // 画面の各要素をフォーム名で参照する。
   const element = (id) => document.getElementById(id);
+
+  for (const close of document.querySelectorAll("dialog [data-modal-close]")) {
+    setupModalBackdrop(close.closest("dialog"), close);
+  }
 
   // 一覧などから動的に作る操作にも同じSVG定義を使う。
   function uiIcon(name, className = "ui-icon") {
@@ -37,6 +95,8 @@ export function startWorkspace() {
   const retryable = new Set(["failed", "unavailable", "not_indexed"]);
   const semanticEnabled = document.body.dataset.semantic === "true";
   const requireToken = document.body.dataset.requireToken === "true";
+  const accessAuth = document.body.dataset.accessAuth === "true";
+  const apiPrefix = document.body.dataset.webApiPrefix ?? "";
   const uploadLimit = Number(document.body.dataset.uploadLimit) || Infinity;
   // 小さな添付はメモのフォームに含め、大きな添付は先に分割送信する。
   const inlineUploadBytes = 8 * 1024 ** 2;
@@ -47,31 +107,58 @@ export function startWorkspace() {
   let registrationIndex;
   let importRunning = false;
   let importJobs = [];
-  let importPaused = false;
+  let importSubmitting = false;
+  let importRefreshing;
+  let importPollTimer;
+  let importRevision = 0;
+  // 応答や進捗が止まったまま待ち続けない。
+  const importTimeout = 120_000;
   const importSources = {
-    auto: ["自動判定", "エクスポートZIP", ".zip,application/zip"],
-    "google-keep": ["Google Keep", "Google TakeoutのZIP", ".zip,application/zip"],
-    evernote: ["Evernote", "EvernoteのENEX", ".enex"],
-    notion: ["Notion", "NotionのMarkdown・CSV ZIP", ".zip,application/zip"],
-    "apple-notes": ["Apple Notes", "Apple NotesのMarkdown・PDF・ZIP", ".md,.markdown,.pdf,.zip"],
-    onenote: ["OneNote", "OneNoteのノートブックZIPまたはセクション", ".zip,.one"],
+    auto: "自動判定",
+    "google-keep": "Google Keep",
+    evernote: "Evernote",
+    notion: "Notion",
+    "apple-notes": "Apple Notes",
+    onenote: "OneNote",
   };
   const zipSources = ["google-keep", "notion", "apple-notes", "onenote"];
 
-  // 同一オリジンのAPIだけに接続し、Web用トークンは画面のメモリから送る。
-  async function request(path, options) {
-    const headers = new Headers(options?.headers);
+  // 同一オリジンのAPIに、環境に応じた認証情報を送る。
+  function apiHeaders(values) {
+    const headers = new Headers(values);
     if (webToken) headers.set("authorization", "Bearer " + webToken);
-    const response = await fetch(path, { ...options, headers, mode: "same-origin", cache: "no-store" });
-    if (response.status === 401) throw new Error("Webアクセストークンを確認してください。");
-    const result = await response.json().catch(() => null);
-    if (!response.ok) {
+    if (accessAuth) headers.set("X-Requested-With", "XMLHttpRequest");
+    else if (!requireToken) headers.set("x-mitamapokke-local-preview", "1");
+    return headers;
+  }
+
+  // ファイル送信と通常のAPIで認証エラー・サーバーエラーの表示を揃える。
+  function apiResult(status, result) {
+    if (status === 401) throw new Error(accessAuth
+      ? "ログインし直してください。"
+      : "Webアクセストークンを確認してください。");
+    if (status < 200 || status >= 300) {
       const error = new Error(result?.error ?? "操作に失敗しました。");
-      error.status = response.status;
+      error.status = status;
       throw error;
     }
     if (!result) throw new Error("処理結果を取得できませんでした。");
     return result;
+  }
+
+  // 同一オリジンのAPIにJSONを要求する。
+  async function request(path, options) {
+    const headers = apiHeaders(options?.headers);
+    const response = await fetch(apiPrefix + path, { ...options, headers, mode: "same-origin", cache: "no-store" });
+    if (path.startsWith("/api/imports/") && response.status === 503
+        && response.headers.get("content-type")?.includes("text/html")) {
+      const body = await response.text();
+      const limited = /(?:Error code|error code|error-code[^>]*>)\s*1102\b/.test(body);
+      const error = new Error(limited ? "CloudflareのCPU時間制限で取り込みが中断しました（1102）。"
+        : "サーバーが取り込み処理に応答できませんでした（HTTP 503）。");
+      throw error;
+    }
+    return apiResult(response.status, await response.json().catch(() => null));
   }
 
   // 状況メッセージの内容と色を更新する。
@@ -89,11 +176,34 @@ export function startWorkspace() {
   let pressedMenuTrigger;
   let pendingDocumentExit;
   let documentOpening = 0;
+  let attachmentDetail;
   const documentDialog = element("document-dialog");
+  const attachmentDialog = element("attachment-detail");
+  const attachmentParent = element("attachment-detail-parent");
+  const attachmentParents = element("attachment-detail-parents");
+  const attachmentInformation = element("attachment-detail-information");
+  const attachmentDownload = element("attachment-detail-download");
+  const attachmentTrash = element("attachment-detail-trash");
+  const attachmentRetry = element("attachment-detail-retry");
   const documentMenu = element("document-menu");
-  const documentMore = element("document-more");
+  const noteInformation = element("note-information");
+  const noteParent = element("note-parent");
+  const noteDownload = element("note-download");
+  const noteTrash = element("note-trash");
   const attachmentDrop = element("document-attachment-drop");
   let noteDraft;
+  const richHost = element("document-rich-editor");
+  const noteFormatControls = document.querySelectorAll("[data-note-format]");
+  const richEditor = setupRichNoteEditor({
+    host: richHost,
+    onChange() { if (noteDraft && !noteDraft.saving) noteDraft.dirty = true; },
+    resolveImage(src) {
+      const file = noteDraft?.note.attachments?.find((attachment) => attachment.downloadUrl
+        && !noteDraft.removedAttachments.has(attachment)
+        && (attachment.path === src || attachment.path.split("/").map(encodeURIComponent).join("/") === src));
+      return file ? localOriginalUrl(file.downloadUrl) : null;
+    },
+  });
   // 添付の取得と描画は、カードが表示されている間だけ保持する。
   const attachmentCards = new Map();
   const attachmentPreview = setupAttachmentPreview({ request, localOriginalUrl, placeholder: attachmentPlaceholder });
@@ -245,8 +355,8 @@ export function startWorkspace() {
   function renderCards(container, items) {
     if (documentMenuView && container.contains(documentMenuView.trigger)) closeDocumentMenu();
     renderLibraryCards(container, items, {
-      formatLocation: matchLocation, imageUrl: localOriginalUrl,
-      onOpen: openDocument, onMenu: openDocumentMenu,
+      formatLocation: matchLocation, imageUrl: localOriginalUrl, videoUrl: videoThumbnailUrl,
+      onOpen: openLibraryItem, onMenu: openDocumentMenu,
     });
     watchBoard(container);
   }
@@ -255,8 +365,9 @@ export function startWorkspace() {
   async function changeDocumentTrash(view) {
     const { item, trigger } = view;
     const opening = documentOpening;
-    const editing = trigger === documentMore;
-    const trash = element("document-trash");
+    const editing = trigger === noteTrash;
+    const fromAttachment = trigger === attachmentTrash;
+    const trash = fromAttachment || editing ? trigger : element("document-trash");
     if (trash.disabled) return;
     trash.disabled = true;
     try {
@@ -267,10 +378,12 @@ export function startWorkspace() {
       });
       if (documentMenuView === view) closeDocumentMenu();
       if (editing && opening === documentOpening && documentDialog.open) documentDialog.close();
+      if (fromAttachment && attachmentDetail === view && attachmentDialog.open) attachmentDialog.close();
       if (element("library-search").hidden) await refreshLibrary();
       else await search();
     } catch (error) {
       if (editing && opening === documentOpening && documentDialog.open) showStatus("document-status", error.message, true);
+      else if (fromAttachment && attachmentDetail === view && attachmentDialog.open) showStatus("attachment-detail-status", error.message, true);
       else if (documentMenuView === view && documentMenu.matches(":popover-open")) showStatus("document-menu-status", error.message, true);
     } finally {
       trash.disabled = false;
@@ -331,7 +444,7 @@ export function startWorkspace() {
     documentMenu.style.top = (opensBelow ? anchor.bottom + gap : anchor.top - gap - panel.height) + "px";
   }
 
-  // 一覧と編集中のメモで、一つのプルダウンと資料情報を共有する。
+  // 一覧と検索結果から資料の操作メニューを開く。
   function openDocumentMenu(item, trigger, keyboard = false) {
     if (!trigger?.isConnected) return;
     const sameTrigger = (documentMenu.matches(":popover-open") && documentMenuView.trigger === trigger)
@@ -339,17 +452,11 @@ export function startWorkspace() {
     pressedMenuTrigger = null;
     closeDocumentMenu();
     if (sameTrigger) return;
-    const editing = trigger === documentMore;
-    const details = item && (editing && activeDocumentDetails
-      ? Promise.resolve(activeDocumentDetails) : request("/api/files/" + item.id));
+    const details = request("/api/files/" + item.id);
     const view = { item, trigger, details };
     documentMenuView = view;
     const host = trigger.closest("dialog") ?? element("app");
     if (documentMenu.parentElement.parentElement !== host) host.append(documentMenu.parentElement);
-    element("document-format-field").hidden = !editing || !noteDraft || newDocument?.mode === "file";
-    element("document-information").hidden = !item;
-    element("note-images").hidden = !editing || !newDocument || !isNewNote();
-    element("retry").hidden = !editing || !item || !canRetryIndex(item.id);
     const trash = element("document-trash");
     trash.replaceChildren(uiIcon(item?.trashedAt ? "restore" : "trash"), item?.trashedAt ? "復元" : "ゴミ箱に移動");
     trash.hidden = !item || item.manageable === 0;
@@ -375,6 +482,72 @@ export function startWorkspace() {
     });
   }
 
+  // カードに表示した表紙画像も、カードが示す資料を開く。
+  function openLibraryItem(item, trigger) {
+    if (item.manageable !== 0 && (item.noteFormat || ["text/plain", "text/markdown", "text/html"].includes(item.mimeType))) {
+      return openDocument(item, trigger);
+    }
+    return openAttachmentDetail(item);
+  }
+
+  // 添付画面はプレビューや参照元のメモが上に重なっている間も保持する。
+  async function openAttachmentDetail(item) {
+    closeDocumentMenu();
+    const body = element("attachment-detail-body");
+    attachmentDetail?.preview?.dispose();
+    const view = { item, trigger: attachmentTrash };
+    attachmentDetail = view;
+    body.classList.remove("document-media-file");
+    body.textContent = "資料を読み込んでいます…";
+    attachmentDialog.style.removeProperty("--document-media-ratio");
+    for (const control of [attachmentParent, attachmentInformation, attachmentDownload, attachmentTrash, attachmentRetry]) {
+      control.hidden = true;
+    }
+    setAttachmentParentsVisible(false);
+    showStatus("attachment-detail-status", "");
+    showStatus("attachment-detail-index-status", "");
+    if (!attachmentDialog.open) attachmentDialog.showModal();
+    try {
+      const file = await request("/api/files/" + item.id);
+      if (attachmentDetail !== view || !attachmentDialog.open) return;
+      view.file = file;
+      view.item = { ...item, ...file, trashedAt: item.trashedAt ?? file.trashedAt };
+      view.preview = renderFileCard(body, attachmentDialog, file);
+      attachmentParent.hidden = !file.parentNotes?.length;
+      attachmentParent.setAttribute("aria-haspopup", file.parentNotes?.length === 1 ? "dialog" : "false");
+      attachmentInformation.hidden = attachmentDownload.hidden = false;
+      setupDownload(attachmentDownload, file, "attachment-detail-status");
+      attachmentTrash.hidden = item.manageable === 0;
+      attachmentTrash.title = view.item.trashedAt ? "復元" : "ゴミ箱に移動";
+      attachmentTrash.setAttribute("aria-label", attachmentTrash.title);
+      attachmentTrash.querySelector("use").setAttribute("href", view.item.trashedAt ? "#icon-restore" : "#icon-trash");
+      showRegistrationIndex(file);
+      if (indexing(file)) void monitorIndex(file);
+    } catch (error) {
+      if (attachmentDetail !== view || !attachmentDialog.open) return;
+      body.replaceChildren();
+      showStatus("attachment-detail-status", error.message, true);
+    }
+  }
+
+  // 画像と動画は縦横比を保ち、添付画面の本文領域に合わせる。
+  function renderFileCard(body, dialog, file) {
+    const { kind } = attachmentMedia(file.fileName, file.mimeType);
+    const previewable = canPreviewAttachment(file.fileName, file.mimeType);
+    const media = previewable && (kind === "image" || kind === "video");
+    const gallery = document.createElement("ul");
+    gallery.className = media ? "attachment-gallery document-file-gallery" : "attachment-gallery";
+    gallery.setAttribute("aria-label", "添付ファイル");
+    body.classList.toggle("document-media-file", media);
+    const fit = media ? (width, height) => {
+      if (width && height) dialog.style.setProperty("--document-media-ratio", width / height);
+    } : undefined;
+    const entry = createAttachmentCard(file, true, false, fit, previewable);
+    gallery.append(entry.card);
+    body.replaceChildren(gallery);
+    return entry;
+  }
+
   // ゴミ箱のメモは本文を開かず、復元できるメニューを表示する。
   async function openDocument(item, trigger = document.activeElement) {
     const format = Boolean(item.noteFormat) || ["text/plain", "text/markdown", "text/html"].includes(item.mimeType);
@@ -389,13 +562,14 @@ export function startWorkspace() {
     newDocument = null;
     if (registrationIndex?.id !== item.id) registrationIndex = null;
     noteDraft = null;
+    richEditor.close();
     filePreview?.dispose();
     filePreview = null;
     element("document-title").textContent = "メモ";
     const body = element("document-body");
-    const related = element("document-related");
+    body.classList.remove("document-media-file");
+    documentDialog.style.removeProperty("--document-media-ratio");
     const editable = !item.trashedAt && item.manageable !== 0;
-    related.replaceChildren();
     body.textContent = "資料を読み込んでいます…";
     updateEditorControls();
     showStatus("document-status", "");
@@ -421,27 +595,14 @@ export function startWorkspace() {
         }
         noteDraft = { note, format: note.format, dirty: false, pendingFiles: [], removedAttachments: new Set() };
         renderNoteBody();
-        body.focus();
+        if (note.format === "text") body.focus();
+        else richEditor.focus();
       } else {
-        const gallery = document.createElement("ul");
-        gallery.className = "attachment-gallery";
-        gallery.setAttribute("aria-label", "ファイルのプレビュー");
-        filePreview = createAttachmentCard(view, true, false);
-        gallery.append(filePreview.card);
-        body.replaceChildren(gallery);
+        filePreview = renderFileCard(body, documentDialog, view);
+        updateEditorControls();
       }
-      for (const parent of view.parentNotes ?? []) {
-        const label = "参照元のメモ";
-        if (parent.noteFormat) {
-          related.append(noteEditorButton(parent, label));
-        } else {
-          const link = document.createElement("a");
-          link.className = "download";
-          link.textContent = label;
-          setupDownload(link, parent);
-          related.append(link);
-        }
-      }
+      showRegistrationIndex(view);
+      if (indexing(view)) void monitorIndex(view);
     } catch (error) {
       if (opening === documentOpening && documentDialog.open) {
         body.replaceChildren();
@@ -468,17 +629,37 @@ export function startWorkspace() {
     showStatus("document-status", "");
   }
 
+  // ファイルタブの候補はメモの添付と分け、選択やドロップのたびに追加する。
+  function queueRegistrationFiles(files) {
+    const draft = newDocument;
+    if (draft?.mode !== "file" || draft.saving || !files.length) return;
+    const accepted = files.filter((file) => file.size <= uploadLimit);
+    draft.files = [...new Set([...draft.files, ...accepted])];
+    if (draft.files.length === 1 && fileNoteFormat(draft.files[0])) draft.noteFile = draft.files[0];
+    updateEditorControls();
+    showStatus("document-status", accepted.length === files.length ? "" : uploadLimitMessage(), accepted.length !== files.length);
+  }
+
   // 保存前の添付を取り消すか、保存済みの添付を次の保存で外す。
   function removeAttachment(file, saved) {
     if (!noteDraft || noteDraft.saving || newDocument?.saving) return;
+    if (newDocument?.mode === "file") {
+      newDocument.files = newDocument.files.filter((candidate) => candidate !== file);
+      if (newDocument.noteFile === file) {
+        newDocument.noteFile = undefined;
+        for (const id of ["image-files", "image-folder"]) element(id).value = "";
+      }
+      if (newDocument.files.length === 1 && fileNoteFormat(newDocument.files[0])) {
+        newDocument.noteFile = newDocument.files[0];
+      }
+      updateEditorControls();
+      showStatus("document-status", "");
+      return;
+    }
     if (saved) {
       noteDraft.removedAttachments.add(file);
       if (!noteDraft.note.attachments.some((entry) => entry.path === file.path && !noteDraft.removedAttachments.has(entry))) {
-        for (const image of element("document-body").querySelectorAll("img[data-note-path]")) {
-          if (image.dataset.notePath !== file.path) continue;
-          image.remove();
-          noteDraft.dirty = true;
-        }
+        if (noteDraft.format !== "text") richEditor.removeImage(file.path);
       }
     } else {
       noteDraft.pendingFiles.splice(noteDraft.pendingFiles.indexOf(file), 1);
@@ -486,18 +667,20 @@ export function startWorkspace() {
     renderAttachments();
   }
 
-  // 複合拡張子を優先して照合し、対応表にない場合は汎用アイコンに末尾の拡張子を添える。
-  function attachmentPlaceholder(name) {
+  // 複合拡張子を優先し、共通アイコンには末尾の拡張子を添える。
+  function attachmentPlaceholder(name, kind) {
     const suffixes = name.toLowerCase().replace(/^\./, "").split(".").slice(1);
     const extension = suffixes.map((_, index) => suffixes.slice(index).join("."))
       .find((suffix) => Object.hasOwn(fileIcons, suffix));
     const fallback = document.createElement("span");
     fallback.className = "attachment-placeholder";
-    const icon = uiIcon("file-type" + (extension ? fileIcons[extension] : "_file"), "attachment-file-icon");
+    const mediaIcon = { audio: "audio", video: "video", image: "file-earmark-image", pdf: "file-earmark-pdf" }[kind];
+    const iconType = fileIcons[extension] ?? mediaIcon ?? "file-earmark";
+    const icon = uiIcon("file-type-" + iconType, "attachment-file-icon");
     icon.setAttribute("viewBox", "0 0 16 16");
     fallback.append(icon);
     const lastSuffix = suffixes.at(-1);
-    if (!extension && lastSuffix) {
+    if (!iconType.startsWith("filetype-") && lastSuffix) {
       const label = document.createElement("span");
       label.className = "attachment-extension";
       label.textContent = "." + lastSuffix;
@@ -506,26 +689,35 @@ export function startWorkspace() {
     return fallback;
   }
 
+  // 対応するファイルだけにプレビュー操作を付ける。
+  function canPreviewAttachment(name, type) {
+    const { kind, mimeType } = attachmentMedia(name, type);
+    if (kind === "audio" || kind === "video") return Boolean(document.createElement(kind).canPlayType(mimeType));
+    return Boolean(kind || attachmentDocumentFormat(name));
+  }
+
   // ファイル名と取り外しボタンを、保存前後で同じ位置に表示する。
-  function createAttachmentCard(file, saved, removable = true) {
+  function createAttachmentCard(file, saved, removable = true, onFit, previewable = true) {
     const name = saved ? file.fileName : file.name;
     const type = saved ? file.mimeType : file.type;
     const { kind } = attachmentMedia(name, type);
     const card = document.createElement("li");
-    const open = document.createElement("button");
+    const open = document.createElement(previewable ? "button" : "span");
     const caption = document.createElement("span");
     const filename = document.createElement("span");
-    const fallback = attachmentPlaceholder(name);
+    const fallback = attachmentPlaceholder(name, kind);
     const remove = document.createElement("button");
     const controller = new AbortController();
     let objectUrl;
     let thumbnail;
-    open.type = "button";
     open.className = "attachment-open";
     open.title = name;
-    open.setAttribute("aria-label", name + " をプレビュー");
-    open.setAttribute("aria-haspopup", "dialog");
-    open.setAttribute("aria-controls", "attachment-preview");
+    if (previewable) {
+      open.type = "button";
+      open.setAttribute("aria-label", name + " をプレビュー");
+      open.setAttribute("aria-haspopup", "dialog");
+      open.setAttribute("aria-controls", "attachment-preview");
+    }
     caption.className = "attachment-caption";
     filename.textContent = name;
     caption.append(filename);
@@ -538,7 +730,7 @@ export function startWorkspace() {
     remove.addEventListener("click", () => removeAttachment(file, saved));
     card.append(fallback, open);
     if (removable) card.append(remove);
-    if (kind === "pdf" && file.size <= pdfPreviewBytes) {
+    if (previewable && kind === "pdf" && file.size <= pdfPreviewBytes) {
       const canvas = document.createElement("canvas");
       thumbnail = canvas;
       canvas.hidden = true;
@@ -560,14 +752,15 @@ export function startWorkspace() {
       }).catch(() => {
         if (!controller.signal.aborted) fallback.title = "PDFのプレビューを表示できません";
       });
-    } else if (kind === "image") {
+    } else if (previewable && kind === "image") {
       const preview = document.createElement("img");
       preview.alt = "";
       preview.hidden = true;
       preview.addEventListener("load", () => {
         preview.hidden = false;
         fallback.hidden = true;
-      });
+        onFit?.(preview.naturalWidth, preview.naturalHeight);
+      }, { signal: controller.signal });
       preview.addEventListener("error", () => { fallback.title = "画像のプレビューを表示できません"; });
       if (saved) preview.src = localOriginalUrl(file.downloadUrl);
       else {
@@ -575,53 +768,79 @@ export function startWorkspace() {
         preview.src = objectUrl;
       }
       card.prepend(preview);
+    } else if (previewable && kind === "video") {
+      const canvas = document.createElement("canvas");
+      canvas.hidden = true;
+      canvas.setAttribute("aria-hidden", "true");
+      card.prepend(canvas);
+      renderVideoThumbnail(card, canvas, (signal) => {
+        if (saved) return videoThumbnailUrl(file, signal);
+        objectUrl = URL.createObjectURL(file);
+        return objectUrl;
+      }, controller.signal).then(() => {
+        if (controller.signal.aborted) return;
+        canvas.hidden = false;
+        fallback.hidden = true;
+        onFit?.(canvas.width, canvas.height);
+      }).catch(() => {
+        if (!controller.signal.aborted) fallback.title = "この動画のサムネイルを表示できません。";
+      });
     }
-    const entry = { card, remove, file, saved, thumbnail, dispose() {
+    const entry = { card, open, remove, file, saved, thumbnail, previewable, dispose() {
       controller.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
       card.remove();
     } };
-    open.addEventListener("click", () => {
-      const items = removable ? [...attachmentCards.values()] : [entry];
-      attachmentPreview.open(items, file, open);
-    });
+    if (previewable) {
+      open.addEventListener("click", () => {
+        const items = removable ? [...attachmentCards.values()].filter((card) => card.previewable) : [entry];
+        attachmentPreview.open(items, file, open);
+      });
+    }
     return entry;
   }
 
   // サムネイルを再利用し、外した添付だけを解放する。
   function renderAttachments(draft = noteDraft) {
     const list = element("document-attachments");
-    const editingNote = Boolean(draft) && newDocument?.mode !== "file";
+    const registeringFiles = Boolean(draft) && newDocument?.mode === "file";
     const pending = draft?.pendingFiles ?? [];
     const saved = draft?.note.attachments?.filter((file) => !draft.removedAttachments.has(file)) ?? [];
-    const files = editingNote ? [...saved, ...pending] : [];
+    const files = registeringFiles ? newDocument.files : [...saved, ...pending];
     const visible = new Set(files);
     for (const [file, entry] of attachmentCards) {
       if (visible.has(file)) continue;
       entry.dispose();
       attachmentCards.delete(file);
     }
-    attachmentDrop.hidden = !editingNote;
+    attachmentDrop.hidden = !draft;
     list.hidden = !files.length;
+    list.setAttribute("aria-label", registeringFiles ? "登録するファイル" : "添付ファイル");
     const savedFiles = new Set(saved);
     for (const file of files) {
       if (!attachmentCards.has(file)) {
-        const entry = createAttachmentCard(file, savedFiles.has(file));
+        const previewable = !registeringFiles || canPreviewAttachment(file.name, file.type);
+        const entry = createAttachmentCard(file, savedFiles.has(file), true, undefined, previewable);
         attachmentCards.set(file, entry);
         list.append(entry.card);
       }
-      attachmentCards.get(file).remove.disabled = Boolean(draft.saving || newDocument?.saving);
+      const entry = attachmentCards.get(file);
+      const saving = Boolean(draft.saving || newDocument?.saving);
+      entry.remove.disabled = saving;
+      if (registeringFiles && entry.previewable) entry.open.disabled = saving;
     }
   }
 
   // 編集する本文とラベル欄を、保存済みのメモから復元する。
   function renderNoteBody() {
     const body = element("document-body");
-    const related = element("document-related");
     element("document-labels").value = formatNoteLabels(noteDraft.note.labels);
     body.replaceChildren();
-    related.replaceChildren();
-    noteNodes(body, noteDraft.note.nodes, new Map(noteDraft.note.attachments.map((file) => [file.path, file])));
+    if (noteDraft.format === "text") {
+      noteNodes(body, noteDraft.note.nodes, new Map(noteDraft.note.attachments.map((file) => [file.path, file])));
+    } else {
+      richEditor.load(noteDraft.format, noteDraft.note.source ?? "");
+    }
     updateEditorControls();
   }
 
@@ -632,23 +851,45 @@ export function startWorkspace() {
     const saving = Boolean(noteDraft?.saving || newDocument?.saving);
     const format = noteDraft?.format ?? "text";
     const body = element("document-body");
-    body.hidden = file;
+    const rich = editing && format !== "text";
+    body.hidden = file || rich;
+    richHost.hidden = !rich;
+    element("plain-note-format").hidden = !editing || rich;
+    richEditor.setEditable(rich && !saving);
     body.dataset.format = format;
-    body.classList.toggle("note-editor", editing);
+    body.classList.toggle("note-editor", editing && !rich);
     body.setAttribute("aria-readonly", String(!editing || saving));
-    if (editing && !saving) body.setAttribute("contenteditable", format === "text" ? "plaintext-only" : "true");
+    if (editing && !rich && !saving) body.setAttribute("contenteditable", "plaintext-only");
     else body.removeAttribute("contenteditable");
-    element("document-format").value = format;
-    element("document-format").disabled = saving;
-    element("document-more").disabled = Boolean(newDocument && file && !isNewNote());
+    for (const select of noteFormatControls) {
+      select.value = format;
+      select.disabled = saving;
+    }
+    const draft = Boolean(newDocument && !file);
+    noteParent.hidden = !activeDocumentDetails?.parentNotes?.length;
+    noteInformation.hidden = !draft && !activeDocumentDetails;
+    noteInformation.disabled = saving;
+    element("document-draft-download").hidden = !draft;
+    element("document-draft-download").disabled = saving;
+    noteDownload.hidden = !activeDocumentDetails;
+    if (activeDocumentDetails) setupDownload(noteDownload, activeDocumentDetails);
+    const trashLabel = activeDocument?.trashedAt ? "復元" : "ゴミ箱に移動";
+    noteTrash.hidden = !activeDocumentDetails || activeDocument?.manageable === 0;
+    noteTrash.disabled = saving;
+    noteTrash.title = trashLabel;
+    noteTrash.setAttribute("aria-label", trashLabel);
+    noteTrash.querySelector("use").setAttribute("href", activeDocument?.trashedAt ? "#icon-restore" : "#icon-trash");
+    const fileNoteOptions = file && newDocument.files.length === 1 && Boolean(newDocument.noteFile);
+    element("note-images").hidden = !fileNoteOptions;
+    for (const id of ["image-files", "image-folder"]) element(id).disabled = saving;
+    element("retry").hidden = !activeDocument || !canRetryIndex(activeDocument.id);
     element("document-create-tabs").hidden = !newDocument;
     element("text-mode").disabled = saving;
     element("file-mode").disabled = saving;
     element("file-fields").hidden = !file;
     element("file").disabled = saving;
-    element("document-label-field").hidden = !editing && !(file && isNewNote());
+    element("document-label-field").hidden = !editing && !fileNoteOptions;
     element("document-labels").disabled = saving;
-    element("note-format-tools").hidden = !editing || format === "text";
     element("document-save").hidden = !editing && !newDocument;
     element("document-save").disabled = saving;
     renderAttachments();
@@ -656,25 +897,30 @@ export function startWorkspace() {
 
   // 形式の変更は同じ本文欄で確認し、保存まで元の版を保持する。
   function changeDocumentFormat(format) {
-    if (!noteDraft || noteDraft.saving) return;
+    if (!noteDraft || noteDraft.saving || newDocument?.saving) return;
     const body = element("document-body");
     if (format !== noteDraft.format) {
-      const text = body.innerText;
-      if (format === "text") {
-        body.textContent = text;
-      } else if (noteDraft.format === "text") {
-        body.replaceChildren(...text.split(/\r?\n/).map((line) => {
+      if (noteDraft.format === "text") {
+        const paragraphs = document.createElement("div");
+        for (const line of body.innerText.split(/\r?\n/)) {
           const paragraph = document.createElement("p");
           paragraph.append(line || document.createElement("br"));
-          return paragraph;
-        }));
+          paragraphs.append(paragraph);
+        }
+        richEditor.load(format, body.innerText.trim() ? serializeEditedNote(paragraphs.innerHTML, format) : "");
+      } else if (format === "text") {
+        body.textContent = richEditor.convert("text");
+        richEditor.close();
+      } else {
+        richEditor.load(format, richEditor.convert(format), { preserveMode: true });
       }
       noteDraft.format = format;
       noteDraft.dirty = true;
     }
     closeDocumentMenu();
     updateEditorControls();
-    body.focus();
+    if (format === "text") body.focus();
+    else richEditor.focus();
   }
 
   // ラベル欄と保存済みのパラメータを比較する。
@@ -686,12 +932,14 @@ export function startWorkspace() {
   function editorContent(format) {
     const body = element("document-body");
     if (format === "text") return body.innerText;
-    const clone = body.cloneNode(true);
-    for (const image of clone.querySelectorAll("img")) {
-      if (image.dataset.notePath) image.setAttribute("src", image.dataset.notePath.split("/").map(encodeURIComponent).join("/"));
-      else image.remove();
-    }
-    return clone.innerHTML;
+    return richEditor.source();
+  }
+
+  // 新規メモを保存時と同じ形式の本文ファイルに変換する。
+  function createDraftNoteFile() {
+    const format = noteDraft.format;
+    const content = editorContent(format);
+    return new File([content], NOTE_FILE_NAMES[format], { type: NOTE_MIME_TYPES[format] });
   }
 
   // 保存が確定した下書きを片付け、開いていた一覧や検索結果へ戻る。
@@ -720,6 +968,7 @@ export function startWorkspace() {
     if (draft.dirty) {
       changes.format = draft.format;
       changes.content = editorContent(draft.format);
+      if (draft.format !== "text") changes.contentType = "source";
     }
     const hasAttachments = draft.pendingFiles.length > 0;
     const removesAttachments = draft.removedAttachments.size > 0;
@@ -732,6 +981,7 @@ export function startWorkspace() {
     }
     draft.saving = true;
     updateEditorControls();
+    let result;
     try {
       const json = JSON.stringify(changes);
       const form = hasAttachments ? new FormData() : null;
@@ -739,7 +989,7 @@ export function startWorkspace() {
         form.set("changes", json);
         await appendDraftFiles(form, draft.pendingFiles);
       }
-      await request("/api/notes/" + item.id, {
+      result = await request("/api/notes/" + item.id, {
         method: "PATCH",
         headers: form ? undefined : { "content-type": "application/json" },
         body: form ?? json,
@@ -750,15 +1000,47 @@ export function startWorkspace() {
       showStatus("document-status", error.message, true);
       return;
     }
+    showRegistrationIndex(result);
     closeSavedDocument();
     await refreshDocumentResults();
+    if (registrationIndex === result && indexing(result)) void monitorIndex(result);
   }
 
-  // サーバーに残った取り込み履歴から、元ファイルを再送せずに再開する。
-  async function refreshImportJobs() {
-    const { imports } = await request("/api/imports");
-    importJobs = imports;
-    renderImports();
+  // 本番の状態を読み直し、画面の開閉やスリープから進捗を復元する。
+  function refreshImportJobs() {
+    if (importRefreshing) return importRefreshing;
+    const revision = importRevision;
+    importRefreshing = (async () => {
+      const { imports } = await importRequest("/api/imports");
+      if (revision !== importRevision) return;
+      const previous = importJobs.filter((job) => job.background);
+      importJobs = imports;
+      renderImportState();
+      for (const job of imports) {
+        const last = previous.find(({ id }) => id === job.id);
+        if (job.background || !last) continue;
+        const message = last.pausing && job.state === "queued"
+          ? "一時停止しました。履歴から再開できます。" : importProgress(job);
+        showStatus("import-status", message, job.state === "failed");
+        if (job.state === "failed" && element("import-dialog").open) window.alert(message);
+        if (job.state === "complete") void refreshDocumentResults();
+      }
+    })().finally(() => {
+      importRefreshing = undefined;
+      clearTimeout(importPollTimer);
+      if (!document.hidden) importPollTimer = setTimeout(pollImports, importJobs.some((job) => job.background) ? 3000 : 15000);
+    });
+    return importRefreshing;
+  }
+
+  // タブを閉じている間の取り込みはサーバーが担当する。
+  function pollImports() {
+    if (document.hidden || (requireToken && !webToken)) return;
+    void refreshImportJobs().catch(() => {
+      if (importJobs.some((job) => job.background)) {
+        element("header-import-status").textContent = "進捗を取得できません。接続を確認しています。";
+      }
+    });
   }
 
   // 再開ボタンの状態はReact側で処理中かどうかに合わせて切り替える。
@@ -767,62 +1049,163 @@ export function startWorkspace() {
       (job, source = null) => runImportJob(job, null, source));
   }
 
+  // 取り込み中はファイル選択を止め、選択済みのときだけ取り込みを開始できる。
+  function updateImportFile() {
+    const file = element("import-file").files[0];
+    const filename = element("import-file-name");
+    if (filename.textContent !== (file?.name ?? "")) filename.textContent = file?.name ?? "";
+    element("import-choose").disabled = importRunning;
+    element("import-upload").disabled = importRunning || !file;
+  }
+
   // 新規保存、重複、ゴミ箱をそれぞれ件数で表示する。
   function importProgress(job) {
     const trash = job.source === "google-keep" ? `、ゴミ箱 ${job.trashed}件` : "";
     const count = `新規 ${job.imported}件、登録済み ${job.duplicates}件` + trash;
     if (job.state === "complete") return "完了　" + count;
-    if (job.state === "uploading") return "ファイルの保存状況を確認できます";
+    if (job.state === "uploading") return job.error ?? "ファイルの受信を確認できます";
     if (job.state === "needs_source") return job.error;
     const progress = job.total === null ? `${job.processed}件処理済み` : `${job.processed}/${job.total}件`;
-    return job.error ? progress + "　" + job.error : progress + "　" + count;
+    if (job.error) return progress + "　" + job.error + " 履歴から再開できます。";
+    return (job.pausing ? "一時停止を待っています　" : "") + progress + "　" + count;
   }
 
-  // 一時停止は現在の処理単位が終わってから止める。
+  // 開始・確定・処理の応答を待つ時間に上限を設ける。
+  async function importRequest(path, options) {
+    try {
+      return await request(path, { ...options, signal: AbortSignal.timeout(importTimeout) });
+    } catch (error) {
+      if (error.name === "TimeoutError") throw new Error("サーバーから応答がありません。取り込み履歴を確認してください。");
+      if (error.name === "TypeError") throw new Error("通信が切れました。取り込み履歴を確認してください。");
+      throw error;
+    }
+  }
+
+  // 送信したバイト数を取得し、進まないパートは待機表示を終了する。
+  function sendImportPart(path, part, report) {
+    return new Promise((resolve, reject) => {
+      const upload = new XMLHttpRequest();
+      upload.open("PUT", apiPrefix + path);
+      upload.responseType = "json";
+      for (const [name, value] of apiHeaders()) upload.setRequestHeader(name, value);
+      let timer;
+      function waitForProgress() {
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+          reject(new Error("ファイルの送信が2分間進みませんでした。"));
+          upload.abort();
+        }, importTimeout);
+      }
+      upload.upload.addEventListener("progress", (event) => {
+        report(event.loaded);
+        waitForProgress();
+      });
+      upload.upload.addEventListener("load", waitForProgress);
+      upload.addEventListener("loadend", () => clearTimeout(timer));
+      upload.addEventListener("load", () => {
+        try {
+          if (upload.status === 413 && !upload.response) throw new Error("ファイルが大きすぎて送信できません。");
+          resolve(apiResult(upload.status, upload.response));
+        } catch (error) {
+          reject(error);
+        }
+      });
+      upload.addEventListener("error", () => reject(new Error("送信が中断しました。取り込み履歴を確認してください。")));
+      waitForProgress();
+      upload.send(part);
+    });
+  }
+
+  // ZIPを展開せずR2でパートを結合し、受信が確定した履歴から取り込む。
+  async function sendImportFile(file, report) {
+    const { id, partSize } = await importRequest("/api/imports/uploads", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ fileName: file.name, size: file.size }),
+    });
+    const path = "/api/imports/" + id + "/upload";
+    let parts;
+    try {
+      parts = await uploadFileParts(file, partSize, (number, part, offset) =>
+        sendImportPart(path + "/" + number, part, (loaded) =>
+          report(Math.min(100, Math.floor(100 * (offset + loaded) / file.size)))));
+    } catch (error) {
+      void importRequest(path, { method: "DELETE" }).catch(() => {});
+      throw error;
+    }
+    report(100);
+    return importRequest(path, {
+      method: "POST", headers: { "content-type": "application/json", "x-import-background": "1" }, body: JSON.stringify({ parts }),
+    });
+  }
+
+  // 画面とヘッダーにサーバーの状態を表示する。
+  function renderImportState() {
+    const active = importJobs.filter((job) => job.background);
+    const job = active[0];
+    importRunning = Boolean(job) || importSubmitting;
+    element("header-import").hidden = !job;
+    element("header-import-status").textContent = active.map((item) =>
+      `${item.fileName}\n${importProgress(item)}`).join("\n");
+    if (!job) toggleImportPopup(false);
+    renderImports();
+    updateImportFile();
+    if (importSubmitting) return;
+    element("import-progress").hidden = !job;
+    element("import-pause").hidden = !job;
+    if (!job) return;
+    element("import-pause").disabled = job.pausing;
+    const percent = job.total > 0 ? Math.min(100, Math.floor(100 * job.processed / job.total)) : null;
+    const stage = job.pausing ? "一時停止を待っています" : job.state === "queued" && !job.processed ? "取り込み待ち"
+      : job.source === "auto" ? "形式を確認中" : `${importSources[job.source]}を取り込み中`;
+    displayImportProgress(stage, percent, importProgress(job));
+    const age = Math.max(0, Math.floor((Date.now() - job.updatedAt) / 1000));
+    element("import-elapsed").textContent = age >= 10 ? `前回の進捗更新から ${age}秒` : "";
+  }
+
+  // 件数が確定するまではスピナーだけを表示する。
+  function displayImportProgress(stage, percent, detail = "") {
+    const heading = element("import-stage");
+    if (heading.textContent !== stage) heading.textContent = stage;
+    element("import-progress-detail").textContent = detail;
+    element("import-progress-value").textContent = percent === null ? "" : `${percent}%`;
+    const spinner = element("import-spinner");
+    spinner.setAttribute("aria-valuetext", detail || stage);
+    if (percent === null) spinner.removeAttribute("aria-valuenow");
+    else spinner.setAttribute("aria-valuenow", String(percent));
+  }
+
+  // 送信完了後の取り込みはサーバーに任せ、履歴を表示する。
   async function runImportJob(job, file = null, source = null) {
     if (importRunning) return;
-    importRunning = true;
-    importPaused = false;
-    element("import-upload").disabled = true;
-    element("import-source").disabled = true;
-    element("import-pause").hidden = !job;
-    renderImports();
+    importSubmitting = true;
+    showStatus("import-status", "");
+    renderImportState();
     try {
       if (file) {
-        showStatus("import-status", "エクスポートファイルを保存しています…");
-        job = await request("/api/imports", {
-          method: "POST", headers: { "content-type": "application/octet-stream",
-            "x-import-format": source, "x-file-name": encodeURIComponent(file.name) },
-          body: file,
-        });
+        element("import-progress").hidden = false;
+        element("import-elapsed").textContent = "";
+        const report = (percent) => displayImportProgress(
+          percent === 100 ? "送信結果を確認中" : "ファイルを送信中", percent,
+          "送信が完了するまでこの画面を開いたままにしてください。");
+        report(0);
+        job = await sendImportFile(file, report);
         element("import-file").value = "";
+      } else {
+        job = await importRequest("/api/imports/" + job.id + "/start", {
+          method: "POST", headers: source ? { "x-import-format": source } : {},
+        });
       }
-      element("import-pause").hidden = false;
-      element("import-pause").disabled = false;
-      do {
-        const message = job.source === "auto"
-          ? (job.state === "needs_source" ? "保存済みZIPを取り込んでいます…" : "保存済みZIPの書き出し元を確認しています…")
-          : importSources[job.source][0] + "の取り込み中。 " + importProgress(job);
-        showStatus("import-status", message);
-        const headers = !file && source ? { "x-import-format": source } : undefined;
-        job = await request("/api/imports/" + job.id + "/run", { method: "POST", headers });
-        source = null;
-        if (job.state === "processing" && !importPaused) {
-          await new Promise((resolve) => setTimeout(resolve, 1500));
-        }
-      } while (!importPaused && ["queued", "processing"].includes(job.state));
-      const prefix = importPaused && job.state !== "complete" ? "一時停止しました。 " : "";
-      showStatus("import-status", prefix + importProgress(job), job.state === "failed");
+      importRevision += 1;
+      importJobs = [job, ...importJobs.filter(({ id }) => id !== job.id)];
+      if (!job.background) showStatus("import-status", importProgress(job), job.state === "failed");
+      if (job.state === "failed") window.alert(importProgress(job));
     } catch (error) {
       showStatus("import-status", error.message, true);
+      window.alert(error.message);
     } finally {
-      importRunning = false;
-      renderImports();
-      element("import-upload").disabled = false;
-      element("import-source").disabled = false;
-      element("import-pause").hidden = true;
-      await refreshImportJobs().catch((error) => showStatus("import-status", error.message, true));
-      await refreshLibrary();
+      importSubmitting = false;
+      renderImportState();
+      pollImports();
     }
   }
 
@@ -834,7 +1217,7 @@ export function startWorkspace() {
     const info = match.keep ?? match.sourceNote;
     summary.textContent = match.keep
       ? ["Google Keep", info.isPinned && "ピン留め", info.isArchived && "アーカイブ", ...info.labels].filter(Boolean).join(" · ")
-      : [importSources[info.source][0], ...(info.hierarchy ?? []), ...(info.tags ?? [])].join(" · ");
+      : [importSources[info.source], ...(info.hierarchy ?? []), ...(info.tags ?? [])].join(" · ");
     const content = document.createElement("div");
     details.append(summary, content);
     details.addEventListener("toggle", async () => {
@@ -895,16 +1278,19 @@ export function startWorkspace() {
   // 既存メモと同じ本文欄で、新規作成を始める。
   function openNewDocument() {
     closeDocumentMenu();
-    newDocument = { mode: "text", saving: false };
+    newDocument = { mode: "text", saving: false, files: [], noteFile: undefined };
     activeDocument = null;
     activeDocumentDetails = null;
     registrationIndex = null;
     filePreview?.dispose();
     filePreview = null;
     noteDraft = { note: { labels: [] }, format: "text", dirty: false, pendingFiles: [], removedAttachments: new Set() };
+    richEditor.close();
     element("document-title").textContent = "新規登録";
-    element("document-body").replaceChildren();
-    element("document-related").replaceChildren();
+    const body = element("document-body");
+    body.classList.remove("document-media-file");
+    body.replaceChildren();
+    documentDialog.style.removeProperty("--document-media-ratio");
     for (const id of ["document-labels", "file", "image-files", "image-folder"]) element(id).value = "";
     element("note-images").open = false;
     showStatus("document-index-status", "");
@@ -932,13 +1318,8 @@ export function startWorkspace() {
     return null;
   }
 
-  // ファイルタブでも、MarkdownとHTMLはラベルと画像を受け付ける。
-  function isNewNote() {
-    return newDocument?.mode === "text" || Boolean(fileNoteFormat(element("file").files[0]));
-  }
-
   // 期限切れの場合でも原本の参照リンクを更新できるようにする。
-  function setupDownload(link, result) {
+  function setupDownload(link, result, statusId = link.id === "document-download" ? "document-menu-status" : "document-status") {
     link.href = result.downloadUrl;
     link.download = result.fileName;
     link.onclick = async (event) => {
@@ -946,10 +1327,10 @@ export function startWorkspace() {
       event.preventDefault();
       try {
         const fresh = await request("/api/files/" + result.id);
-        setupDownload(link, fresh);
+        setupDownload(link, fresh, statusId);
         window.location.assign(fresh.downloadUrl);
       } catch (error) {
-        showStatus(link.id === "document-download" ? "document-menu-status" : "document-status", error.message, true);
+        showStatus(statusId, error.message, true);
       }
     };
   }
@@ -957,6 +1338,7 @@ export function startWorkspace() {
   // 新規登録後に再確認が必要な場合だけ、メニューに操作を出す。
   function canRetryIndex(id) {
     return registrationIndex?.id === id && (registrationIndex.checkAgain
+      || ["failed", "not_indexed"].includes(registrationIndex.searchStatus)
       || retryable.has(registrationIndex.indexStatus) || retryable.has(registrationIndex.semanticStatus));
   }
 
@@ -964,18 +1346,43 @@ export function startWorkspace() {
   function showRegistrationIndex(value) {
     registrationIndex = value;
     const failed = [value.indexStatus, value.semanticStatus].find((status) => retryable.has(status));
+    const error = value.searchStatus === "failed" || Boolean(failed);
+    const message = value.searchError ?? (indexing(value) ? "保存済み・検索準備中です。"
+      : value.searchStatus === "not_indexed" ? "未索引の資料または添付があります。"
+      : failed ? stateLabels[failed]
+      : value.searchStatus === "limited" ? "文字で検索できます。内容の類似検索は利用できません。" : "");
+    showStatus("library-index-status", message, error);
     if (activeDocument?.id === value.id) {
-      showStatus("document-index-status", failed ? stateLabels[failed] :
-        indexing(value) ? "索引化しています…" : "", Boolean(failed));
+      const documentMessage = message === "" && value.searchError == null && value.searchStatus === "ready"
+        ? "検索可能です。" : message;
+      showStatus("document-index-status", documentMessage, error);
     }
-    element("retry-label").textContent = value.checkAgain ? "索引化を再確認" : "索引化を再試行";
-    if (documentMenuView?.item?.id === value.id) element("retry").hidden = !canRetryIndex(value.id);
+    const retry = element("retry");
+    retry.title = value.checkAgain ? "索引化を再確認" : "索引化を再試行";
+    retry.setAttribute("aria-label", retry.title);
+    if (activeDocument?.id === value.id) retry.hidden = !canRetryIndex(value.id);
+    if (attachmentDetail?.item.id === value.id && attachmentDialog.open) {
+      attachmentDetail.index = value;
+      showStatus("attachment-detail-index-status", message, error);
+      attachmentRetry.title = retry.title;
+      attachmentRetry.setAttribute("aria-label", retry.title);
+      attachmentRetry.hidden = !canRetryIndex(value.id);
+    }
   }
 
   // 表示用の要素からDOMを作り、原本のHTMLや外部画像をページに読み込まない。
   function localOriginalUrl(url) {
     const signed = new URL(url);
     return signed.pathname + signed.search;
+  }
+
+  // 画面に入るまでに期限が切れた動画リンクを更新する。
+  async function videoThumbnailUrl(file, signal) {
+    const original = Date.parse(file.expiresAt) > Date.now() + 20_000 ? file
+      : await request("/api/files/" + file.id, { signal });
+    const url = new URL(original.downloadUrl);
+    url.searchParams.set("preview", "1");
+    return localOriginalUrl(url);
   }
 
   function noteNodes(container, nodes, attachments) {
@@ -998,28 +1405,87 @@ export function startWorkspace() {
     }
   }
 
-  // 添付の参照元からも、同じ編集画面を開く。
-  function noteEditorButton(item, label) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "icon-label";
-    button.append(uiIcon("edit"), label);
-    button.addEventListener("click", () => {
-      requestDocumentExit(() => {
-        if (documentDialog.open) documentDialog.close();
-        openDocument(item, button);
-      });
-    });
-    return button;
+  // 編集画面を最前面に移し、別のメモへ切り替える場合は未保存の変更を確認する。
+  function openParentNote(item, trigger) {
+    if (documentDialog.open) {
+      documentDialog.close();
+      documentDialog.showModal();
+      if (activeDocument?.id === item.id) return;
+    }
+    requestDocumentExit(() => openDocument(item, trigger));
   }
 
+  // 参照元が複数あるときは、タイトルと更新日で選べるようにする。
+  function showParentNotes(parents, trigger) {
+    if (parents.length === 1) return openParentNote(parents[0], trigger);
+    if (!parents.length) return;
+    const picker = element("parent-notes-dialog");
+    element("parent-notes-list").replaceChildren(...parents.map((note) => {
+      const row = document.createElement("li");
+      const button = document.createElement("button");
+      button.type = "button";
+      const date = note.updatedAt ? " · " + dateFormat.format(note.updatedAt) : "";
+      button.textContent = (note.name || note.fileName) + date;
+      button.addEventListener("click", () => {
+        picker.close();
+        openParentNote(note, trigger);
+      });
+      row.append(button);
+      return row;
+    }));
+    if (!picker.open) picker.showModal();
+  }
+
+  // 候補は添付画面のフッターから開き、画面内で選択する。
+  function setAttachmentParentsVisible(visible) {
+    attachmentParents.hidden = !visible;
+    attachmentParent.setAttribute("aria-expanded", String(visible));
+  }
+
+  attachmentParent.addEventListener("click", () => {
+    const parents = attachmentDetail?.file?.parentNotes ?? [];
+    if (parents.length === 1) return openParentNote(parents[0], attachmentParent);
+    if (!parents.length) return;
+    if (!attachmentParents.hidden) return setAttachmentParentsVisible(false);
+    attachmentParents.replaceChildren(...parents.map((note) => {
+      const row = document.createElement("li");
+      const button = document.createElement("button");
+      button.type = "button";
+      const date = note.updatedAt ? " · " + dateFormat.format(note.updatedAt) : "";
+      button.textContent = (note.name || note.fileName) + date;
+      button.addEventListener("click", () => {
+        setAttachmentParentsVisible(false);
+        attachmentParent.focus();
+        openParentNote(note, attachmentParent);
+      });
+      row.append(button);
+      return row;
+    }));
+    setAttachmentParentsVisible(true);
+    attachmentParents.querySelector("button").focus();
+  });
+  attachmentDialog.addEventListener("cancel", (event) => {
+    if (attachmentParents.hidden) return;
+    event.preventDefault();
+    setAttachmentParentsVisible(false);
+    attachmentParent.focus();
+  });
+  attachmentDialog.addEventListener("close", () => {
+    if (attachmentDialog.open) return;
+    attachmentDetail?.preview?.dispose();
+    attachmentDetail = null;
+    attachmentParents.replaceChildren();
+    setAttachmentParentsVisible(false);
+  });
+
   // ファイル選択とフォルダー選択を相対パス付きのフォームにまとめる。
-  function noteForm(format, content, name, editor) {
+  function noteForm(format, content, name, editor, includeFields = true) {
     const form = new FormData();
     form.set("format", format);
     form.set("body", typeof content === "string" ? new Blob([content]) : content, name);
+    if (editor) form.set("editor", format === "text" ? "1" : "source");
+    if (!includeFields) return form;
     form.set("labels", element("document-labels").value);
-    if (editor) form.set("editor", "1");
     for (const file of element("image-files").files) form.append("image:" + file.name, file);
     for (const file of element("image-folder").files) {
       if (!/\.(png|jpe?g|webp)$/i.test(file.name)) continue;
@@ -1034,7 +1500,17 @@ export function startWorkspace() {
     return `1ファイルの上限は${uploadLimit / 1_000_000} MBです。`;
   }
 
-  // ファイルを分割して順に送信し、確定までは一覧に出さない。
+  // 添付とインポートで同じ分割順序を使う。
+  async function uploadFileParts(file, partSize, send) {
+    if (!Number.isSafeInteger(partSize) || partSize <= 0) throw new Error("分割送信の情報を取得できませんでした。");
+    const parts = [];
+    for (let start = 0, part = 1; start < file.size; start += partSize, part += 1) {
+      parts.push(await send(part, file.slice(start, start + partSize), start));
+    }
+    return parts;
+  }
+
+  // 添付の送信結果を確定するまでは一覧に出さない。
   async function uploadFile(file, attachment) {
     const { id, partSize } = await request("/api/uploads", {
       method: "POST",
@@ -1042,11 +1518,9 @@ export function startWorkspace() {
       body: JSON.stringify({ fileName: file.name, mimeType: file.type, size: file.size, attachment }),
     });
     const path = "/api/uploads/" + id;
-    const parts = [];
     try {
-      for (let start = 0, part = 1; start < file.size; start += partSize, part += 1) {
-        parts.push(await request(path + "/" + part, { method: "PUT", body: file.slice(start, start + partSize) }));
-      }
+      const parts = await uploadFileParts(file, partSize,
+        (part, body) => request(path + "/" + part, { method: "PUT", body }));
       return await request(path, {
         method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ parts }),
       });
@@ -1076,7 +1550,7 @@ export function startWorkspace() {
 
   // 部分一致と意味検索のいずれかの索引が処理中かを判定する。
   function indexing(value) {
-    return waiting.has(value.indexStatus) || waiting.has(value.semanticStatus);
+    return value.searchStatus === "indexing" || waiting.has(value.indexStatus) || waiting.has(value.semanticStatus);
   }
 
   // 登録画面を閉じたあとも索引化を確認し、終了したら表示中の結果を更新する。
@@ -1096,22 +1570,86 @@ export function startWorkspace() {
       if (registrationIndex === value) {
         showRegistrationIndex({ ...value, checkAgain: true });
         if (documentDialog.open && activeDocument?.id === value.id) showStatus("document-index-status", error.message, true);
+        if (attachmentDialog.open && attachmentDetail?.item.id === value.id) showStatus("attachment-detail-index-status", error.message, true);
       }
     }
   }
 
-  // 共通の保存操作で、本文の新規作成かファイルの登録を行う。
+  // 従来と同じ形式判定で、ファイルを単独の資料またはメモとして登録する。
+  async function registerFile(file, includeFields) {
+    const format = fileNoteFormat(file);
+    let utf8 = false;
+    if (format) {
+      const bytes = await file.arrayBuffer();
+      try {
+        new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+        utf8 = true;
+      } catch {
+        // UTF-8でない原本は通常のファイルとして扱う。
+      }
+    }
+    if (utf8) {
+      const form = noteForm(format, file, file.name, false, includeFields);
+      if (includeFields) await appendDraftFiles(form, noteDraft.pendingFiles);
+      return request("/api/notes", { method: "POST", body: form });
+    }
+    if (includeFields && (noteDraft.pendingFiles.length
+        || ["image-files", "image-folder"].some((id) => element(id).files.length))) {
+      throw new Error("選んだ添付を保存するには、メモのタブで本文と一緒に保存してください。");
+    }
+    return uploadFile(file, false);
+  }
+
+  // 個別に確定したファイルだけを候補から除き、途中で失敗しても残りを再試行できるようにする。
+  async function registerFiles(draft) {
+    if (!draft.files.length) {
+      showStatus("document-status", "ファイルを選択してください。", true);
+      return;
+    }
+    if (!draft.noteFile && noteDraft.pendingFiles.length) {
+      showStatus("document-status", "選んだ添付を保存するには、メモのタブで本文と一緒に保存してください。", true);
+      return;
+    }
+    draft.saving = true;
+    updateEditorControls();
+    showStatus("document-status", "保存しています…");
+    let result;
+    let pendingIndex;
+    for (const file of [...draft.files]) {
+      const includeFields = draft.noteFile === file;
+      try {
+        result = await registerFile(file, includeFields);
+      } catch (error) {
+        draft.saving = false;
+        updateEditorControls();
+        showStatus("document-status", file.name + " の保存に失敗しました。" + error.message, true);
+        break;
+      }
+      if (indexing(result)) pendingIndex = result;
+      draft.files.shift();
+      if (includeFields) {
+        draft.noteFile = undefined;
+        noteDraft.pendingFiles = [];
+        for (const id of ["image-files", "image-folder"]) element(id).value = "";
+      }
+      updateEditorControls();
+    }
+    if (!draft.files.length) closeSavedDocument();
+    if (!result) return;
+    const index = pendingIndex ?? result;
+    showRegistrationIndex(index);
+    await refreshDocumentResults();
+    if (registrationIndex === index && indexing(index)) void monitorIndex(index);
+  }
+
+  // 共通の保存操作から、メモの新規作成とファイル登録を振り分ける。
   async function registerDocument() {
     const draft = newDocument;
     if (!draft || draft.saving) return;
-    const text = draft.mode === "text";
-    const content = text ? editorContent(noteDraft.format) : element("file").files[0];
-    if (!content || (text && !element("document-body").innerText.trim())) {
-      showStatus("document-status", text ? "本文を入力してください。" : "ファイルを選択してください。", true);
-      return;
-    }
-    if (!text && content.size > uploadLimit) {
-      showStatus("document-status", uploadLimitMessage(), true);
+    if (draft.mode === "file") return registerFiles(draft);
+    const content = editorContent(noteDraft.format);
+    if (!content.trim()) {
+      showStatus("document-status", "本文を入力してください。", true);
       return;
     }
     draft.saving = true;
@@ -1119,28 +1657,10 @@ export function startWorkspace() {
     showStatus("document-status", "保存しています…");
     let result;
     try {
-      let format = text ? noteDraft.format : fileNoteFormat(content);
-      if (format && !text) {
-        const bytes = await content.arrayBuffer();
-        try {
-          new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-        } catch {
-          format = null;
-        }
-      }
-      if (!format && (noteDraft.pendingFiles.length
-          || ["image-files", "image-folder"].some((id) => element(id).files.length))) {
-        throw new Error("選んだ添付を保存するには、メモのタブで本文と一緒に保存してください。");
-      }
-      if (format) {
-        const extension = { text: ".txt", markdown: ".md", html: ".html" }[format];
-        const name = text ? "メモ" + extension : content.name;
-        const form = noteForm(format, content, name, text);
-        await appendDraftFiles(form, noteDraft.pendingFiles);
-        result = await request("/api/notes", { method: "POST", body: form });
-      } else {
-        result = await uploadFile(content, false);
-      }
+      const format = noteDraft.format;
+      const form = noteForm(format, content, NOTE_FILE_NAMES[format], true);
+      await appendDraftFiles(form, noteDraft.pendingFiles);
+      result = await request("/api/notes", { method: "POST", body: form });
     } catch (error) {
       draft.saving = false;
       updateEditorControls();
@@ -1238,37 +1758,89 @@ export function startWorkspace() {
   }
 
   element("open-register").addEventListener("click", openNewDocument);
-  element("open-settings").addEventListener("click", () => {
-    element("settings-dialog").showModal();
+  const settingsMenu = element("settings-dropdown");
+  const importDialog = element("import-dialog");
+  element("open-import").addEventListener("click", () => {
+    settingsMenu.open = false;
+    importDialog.showModal();
+    importDialog.scrollTop = 0;
+    element(importRunning ? "close-import" : "import-choose").focus();
     refreshImportJobs().catch((error) => showStatus("import-status", error.message, true));
   });
+  const importCloseConfirm = element("import-close-confirm");
+  const importCloseButton = element("close-import");
+  // ボタン・モーダル外・Escを同じ確認へ通す。
+  function confirmImportClose(event) {
+    if (!importSubmitting && !importJobs.some((job) => job.background)) return;
+    event.preventDefault();
+    if (importSubmitting) {
+      showStatus("import-status", "送信が完了するまでこの画面を開いたままにしてください。");
+    } else if (!importCloseConfirm.open) {
+      importCloseConfirm.returnValue = "";
+      importCloseConfirm.showModal();
+    }
+  }
+  importCloseButton.form.addEventListener("submit", confirmImportClose);
+  importDialog.addEventListener("cancel", confirmImportClose);
+  importCloseConfirm.addEventListener("close", () => {
+    if (importCloseConfirm.returnValue === "close") importDialog.close();
+  });
+
+  // ホバー、タップとキーボードからヘッダーの進捗を開く。
+  const headerImport = element("header-import");
+  const headerImportButton = element("header-import-button");
+  function toggleImportPopup(open) {
+    element("header-import-status").hidden = !open;
+    headerImportButton.setAttribute("aria-expanded", String(open));
+  }
+  headerImport.addEventListener("pointerenter", (event) => {
+    if (event.pointerType === "mouse") toggleImportPopup(true);
+  });
+  headerImport.addEventListener("pointerleave", (event) => {
+    if (event.pointerType === "mouse") toggleImportPopup(false);
+  });
+  headerImportButton.addEventListener("click", (event) => {
+    const open = headerImportButton.getAttribute("aria-expanded") === "true";
+    toggleImportPopup(event.pointerType === "mouse" || !open);
+  });
+  headerImportButton.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") toggleImportPopup(false);
+  });
+  document.addEventListener("click", (event) => {
+    if (!headerImport.contains(event.target)) toggleImportPopup(false);
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) clearTimeout(importPollTimer);
+    else pollImports();
+  });
+  window.addEventListener("online", pollImports);
+  // 閉じる操作では一覧に戻り、歯車にフォーカスを戻す。
+  importDialog.addEventListener("close", () => element("open-settings").focus());
   element("library-all").addEventListener("click", () => openLibrary());
   element("library-trash").addEventListener("click", () => openLibrary(true));
   element("library-back").addEventListener("click", () => openLibrary(libraryView.trash, libraryView.label));
   element("library-sort").addEventListener("change", refreshSortedView);
   element("library-direction").addEventListener("change", refreshSortedView);
   element("search-mode").addEventListener("change", () => search());
-  const sortMenu = element("sort-menu");
-  document.addEventListener("click", (event) => {
-    if (sortMenu.open && !sortMenu.contains(event.target)) sortMenu.open = false;
-  });
-  sortMenu.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && sortMenu.open) {
-      sortMenu.open = false;
-      sortMenu.querySelector("summary").focus();
-    }
-  });
+  // ツールバーのメニューは外側のクリックまたはEscapeで閉じる。
+  for (const menu of [element("sort-menu"), settingsMenu]) {
+    document.addEventListener("click", (event) => {
+      if (menu.open && !menu.contains(event.target) && !event.target.closest?.("dialog")) menu.open = false;
+    });
+    menu.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && menu.open) {
+        menu.open = false;
+        menu.querySelector("summary").focus();
+      }
+    });
+  }
   element("library-more").addEventListener("click", () => refreshLibrary(true));
   element("library-cards").addEventListener("click", () => setLibraryLayout("cards"));
   element("library-list").addEventListener("click", () => setLibraryLayout("list"));
   const documentInformation = element("document-information-dialog");
   let informationView;
-  documentMore.addEventListener("click", (event) => {
-    if (activeDocument || newDocument) openDocumentMenu(activeDocument, documentMore, event.detail === 0);
-  });
-  element("document-information").addEventListener("click", () => {
-    const view = documentMenuView;
-    if (!view?.item) return;
+  // 一覧メニューと編集画面のアイコンから、同じ資料情報を開く。
+  function openDocumentInformation(view) {
     informationView = view;
     closeDocumentMenu();
     renderDocumentInformation(view.item);
@@ -1276,12 +1848,42 @@ export function startWorkspace() {
     source.replaceChildren();
     showStatus("document-information-status", "");
     documentInformation.showModal();
-    view.details.then((metadata) => {
+    view.details?.then((metadata) => {
       if (informationView !== view || !documentInformation.open) return;
       if (metadata.keep || metadata.sourceNote) source.append(importedDetails(metadata));
     }, (error) => {
       if (informationView === view && documentInformation.open) showStatus("document-information-status", error.message, true);
     });
+  }
+  element("document-information").addEventListener("click", () => {
+    if (documentMenuView?.item) openDocumentInformation(documentMenuView);
+  });
+  noteParent.addEventListener("click", () => showParentNotes(activeDocumentDetails?.parentNotes ?? [], noteParent));
+  attachmentInformation.addEventListener("click", () => {
+    if (!attachmentDetail?.file) return;
+    const { item, file } = attachmentDetail;
+    openDocumentInformation({ item, trigger: attachmentInformation, details: Promise.resolve(file) });
+  });
+  attachmentTrash.addEventListener("click", () => {
+    if (attachmentDetail?.file) void changeDocumentTrash(attachmentDetail);
+  });
+  noteInformation.addEventListener("click", () => {
+    if (newDocument?.mode === "text" && noteDraft) {
+      const file = createDraftNoteFile();
+      openDocumentInformation({ item: { fileName: file.name, mimeType: file.type, size: file.size }, trigger: noteInformation });
+    } else if (activeDocument && activeDocumentDetails) {
+      openDocumentInformation({ item: activeDocument, trigger: noteInformation, details: Promise.resolve(activeDocumentDetails) });
+    }
+  });
+  element("document-draft-download").addEventListener("click", () => {
+    if (newDocument?.mode !== "text" || !noteDraft || newDocument.saving) return;
+    const file = createDraftNoteFile();
+    const url = URL.createObjectURL(file);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = file.name;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   });
   documentInformation.addEventListener("close", () => {
     if (!documentInformation.open) informationView?.trigger.focus();
@@ -1289,7 +1891,6 @@ export function startWorkspace() {
   documentMenu.addEventListener("toggle", () => {
     if (!documentMenu.matches(":popover-open")) documentMenuView?.trigger.setAttribute("aria-expanded", "false");
   });
-  element("note-images").addEventListener("toggle", positionDocumentMenu);
   // ネイティブの外側タップ処理で閉じても、同じボタンで即座に開き直さない。
   document.addEventListener("pointerdown", (event) => {
     const trigger = documentMenuView?.trigger;
@@ -1310,39 +1911,65 @@ export function startWorkspace() {
     const view = documentMenuView;
     requestDocumentExit(() => changeDocumentTrash(view));
   });
-  element("document-format").addEventListener("change", (event) => changeDocumentFormat(event.target.value));
+  noteTrash.addEventListener("click", () => {
+    if (!activeDocument || !activeDocumentDetails) return;
+    const view = { item: activeDocument, trigger: noteTrash };
+    requestDocumentExit(() => changeDocumentTrash(view));
+  });
+  for (const select of noteFormatControls) {
+    select.addEventListener("change", (event) => changeDocumentFormat(event.target.value));
+  }
   element("document-save").addEventListener("click", () => {
     if (newDocument) registerDocument();
     else saveDocument();
   });
   const editor = element("document-body");
   editor.addEventListener("input", () => { if (noteDraft && !noteDraft.saving) noteDraft.dirty = true; });
+  // プレーンテキスト欄ではTabで空白を入れ、Shift+Tabで行頭の空白を戻す。
+  editor.addEventListener("keydown", (event) => {
+    if (event.key !== "Tab" || event.altKey || event.ctrlKey || event.metaKey
+        || event.isComposing || !editor.isContentEditable) return;
+    event.preventDefault();
+    const selection = document.getSelection();
+    if (!selection?.anchorNode || !editor.contains(selection.anchorNode)) return;
+    const selected = selection.toString();
+    if (!event.shiftKey) {
+      document.execCommand("insertText", false, selected.replace(/^/gm, "  "));
+    } else if (selected) {
+      const unindented = selected.replace(/^(?:\t|[ \u00a0]{1,2})/gm, "");
+      if (unindented !== selected) document.execCommand("insertText", false, unindented);
+    } else if (selection.anchorNode.nodeType === Node.TEXT_NODE) {
+      const { anchorNode, anchorOffset } = selection;
+      const text = anchorNode.data;
+      const start = text.slice(0, anchorOffset).lastIndexOf("\n") + 1;
+      const spaces = /^(?:\t|[ \u00a0]{1,2})/.exec(text.slice(start));
+      if (!spaces) return;
+      selection.setBaseAndExtent(anchorNode, start, anchorNode, start + spaces[0].length);
+      document.execCommand("delete");
+      if (anchorNode.isConnected) selection.collapse(anchorNode, Math.max(start, anchorOffset - spaces[0].length));
+    }
+  });
   editor.addEventListener("paste", (event) => {
     if (!noteDraft || noteDraft.saving || newDocument?.saving) return;
     event.preventDefault();
     document.execCommand("insertText", false, event.clipboardData.getData("text/plain"));
   });
-  // 本文と添付欄のどちらへドロップしても、同じメモの添付候補に追加する。
-  for (const target of [editor, attachmentDrop]) {
+  // ドロップ先のタブに応じて、メモ添付かファイル登録の候補に追加する。
+  for (const target of [editor, richHost, attachmentDrop, element("file-fields")]) {
     target.addEventListener("dragover", (event) => {
       if (!event.dataTransfer?.types.includes("Files")) return;
       event.preventDefault();
-      event.dataTransfer.dropEffect = editor.isContentEditable ? "copy" : "none";
+      event.dataTransfer.dropEffect = noteDraft && !noteDraft.saving && !newDocument?.saving ? "copy" : "none";
     });
     target.addEventListener("drop", (event) => {
+      if (!event.dataTransfer?.types.includes("Files")) return;
       event.preventDefault();
-      if (editor.isContentEditable && event.dataTransfer) queueNoteFiles([...event.dataTransfer.files]);
-    });
+      event.stopPropagation();
+      const files = [...event.dataTransfer.files];
+      if (newDocument?.mode === "file") queueRegistrationFiles(files);
+      else queueNoteFiles(files);
+    }, { capture: true });
   }
-  element("note-format-tools").addEventListener("pointerdown", (event) => {
-    if (event.target.closest("[data-command]")) event.preventDefault();
-  });
-  element("note-format-tools").addEventListener("click", (event) => {
-    const button = event.target.closest("[data-command]");
-    if (!button || !noteDraft || noteDraft.saving || newDocument?.saving) return;
-    editor.focus();
-    if (document.execCommand(button.dataset.command, false, button.dataset.value ?? null)) noteDraft.dirty = true;
-  });
   const closeConfirmation = element("note-close-confirmation");
   let documentExitFocus;
   // 確認を表示している間は、背後の本文とフッターを操作できないようにする。
@@ -1356,8 +1983,11 @@ export function startWorkspace() {
   function requestDocumentExit(action) {
     if (documentDialog.open && noteDraft) {
       if (noteDraft.saving || newDocument?.saving || pendingDocumentExit) return;
-      const selectedFiles = newDocument && ["file", "image-files", "image-folder"].some((id) => element(id).files.length);
-      if (noteDraft.dirty || documentLabelsChanged(noteDraft) || selectedFiles
+      const selectedFiles = newDocument && (newDocument.files.length
+        || ["image-files", "image-folder"].some((id) => element(id).files.length));
+      const bodyChanged = newDocument ? Boolean(editorContent(noteDraft.format).trim()) : noteDraft.dirty;
+      const labelsChanged = newDocument ? Boolean(element("document-labels").value.trim()) : documentLabelsChanged(noteDraft);
+      if (bodyChanged || labelsChanged || selectedFiles
         || noteDraft.pendingFiles.length || noteDraft.removedAttachments.size) {
         documentExitFocus = documentMenu.matches(":popover-open") ? documentMenuView.trigger : document.activeElement;
         closeDocumentMenu();
@@ -1387,6 +2017,12 @@ export function startWorkspace() {
   });
   documentDialog.addEventListener("close", () => {
     if (documentDialog.open) return;
+    if (newDocument) {
+      newDocument = null;
+      noteDraft = null;
+      for (const id of ["image-files", "image-folder"]) element(id).value = "";
+    }
+    richEditor.close();
     filePreview?.dispose();
     filePreview = null;
     renderAttachments(null);
@@ -1399,24 +2035,68 @@ export function startWorkspace() {
   });
   element("text-mode").addEventListener("click", () => setMode("text"));
   element("file-mode").addEventListener("click", () => setMode("file"));
-  element("file").addEventListener("change", updateEditorControls);
+  element("file").addEventListener("change", (event) => {
+    const input = event.currentTarget;
+    const files = [...input.files];
+    input.value = "";
+    queueRegistrationFiles(files);
+  });
   element("search").addEventListener("submit", search);
   element("import-form").addEventListener("submit", (event) => {
     event.preventDefault();
     const file = element("import-file").files[0];
-    if (file) runImportJob(null, file, element("import-source").value);
+    if (file) runImportJob(null, file);
   });
-  element("import-source").addEventListener("change", (event) => {
-    const [, label, accept] = importSources[event.target.value];
-    element("import-file-label").textContent = label;
-    element("import-file").accept = accept;
-    element("import-file").value = "";
+  element("import-file").addEventListener("change", () => {
+    showStatus("import-status", "");
+    updateImportFile();
   });
-  element("import-pause").addEventListener("click", () => {
-    importPaused = true;
-    element("import-pause").disabled = true;
+  element("import-choose").addEventListener("click", () => element("import-file").click());
+  element("import-pause").addEventListener("click", async () => {
+    const job = importJobs.find((item) => item.background);
+    if (!job) return;
+    const button = element("import-pause");
+    button.disabled = true;
+    try {
+      const paused = await importRequest("/api/imports/" + job.id + "/pause", { method: "POST" });
+      importRevision += 1;
+      importJobs = importJobs.map((item) => item.id === paused.id ? paused : item);
+      showStatus("import-status", paused.state === "complete" ? importProgress(paused)
+        : paused.pausing ? "現在の処理が終わると一時停止します。" : "一時停止しました。履歴から再開できます。");
+      renderImportState();
+    } catch (error) {
+      showStatus("import-status", error.message, true);
+    } finally {
+      button.disabled = Boolean(importJobs.find((item) => item.background)?.pausing);
+      pollImports();
+    }
   });
-  element("preview-label").hidden = requireToken;
+  element("reindex-library").addEventListener("click", async () => {
+    const button = element("reindex-library");
+    button.disabled = true;
+    let after = "";
+    let checked = 0;
+    let incomplete = 0;
+    showStatus("reindex-library-status", "検索索引を作成しています…");
+    try {
+      do {
+        const { items, next } = await request("/api/search/reindex", {
+          method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ after }),
+        });
+        checked += items.length;
+        incomplete += items.filter(({ searchStatus }) => searchStatus !== "ready").length;
+        after = next;
+        showStatus("reindex-library-status", `${checked}件確認しました。検索準備が完了していない資料は${incomplete}件です。`, incomplete > 0);
+      } while (after);
+      await refreshDocumentResults();
+    } catch (error) {
+      showStatus("reindex-library-status", error.message, true);
+    } finally {
+      button.disabled = false;
+    }
+  });
+  const showReceivedShare = setupShareInbox({ request, onSaved: refreshDocumentResults, showStatus });
+  element("preview-label").hidden = requireToken || accessAuth;
   element("login").hidden = !requireToken;
   if (requireToken) {
     element("login-form").addEventListener("submit", async (event) => {
@@ -1434,7 +2114,8 @@ export function startWorkspace() {
         element("app").hidden = false;
         element("header-tools").hidden = false;
         element("lock").hidden = false;
-        element("query").focus();
+        if (showReceivedShare) void showReceivedShare();
+        else element("query").focus();
         refreshLibrary();
       } catch (error) {
         webToken = "";
@@ -1451,22 +2132,61 @@ export function startWorkspace() {
     });
   } else {
     element("header-tools").hidden = false;
+    if (accessAuth) {
+      const logout = element("lock");
+      logout.hidden = false;
+      logout.setAttribute("aria-label", "ログアウト");
+      logout.title = "ログアウト";
+      logout.addEventListener("click", async () => {
+        if (!apiPrefix) {
+          location.assign("/cdn-cgi/access/logout");
+          return;
+        }
+        logout.disabled = true;
+        try {
+          const response = await fetch("/logout", { method: "POST", mode: "same-origin", cache: "no-store" });
+          if (!response.ok) throw new Error("ログアウトできませんでした。もう一度お試しください。");
+          const accessLogout = new URL("/cdn-cgi/access/logout", location.origin);
+          accessLogout.searchParams.set("returnTo", new URL("/login", location.origin).href);
+          location.replace(accessLogout.href);
+        } catch {
+          showStatus("library-status", "ログアウトできませんでした。もう一度お試しください。", true);
+          logout.disabled = false;
+        }
+      });
+      if (apiPrefix) {
+        window.addEventListener("pageshow", (event) => {
+          if (event.persisted) location.reload();
+        });
+      }
+    }
     refreshLibrary();
+    pollImports();
+    void showReceivedShare?.();
   }
-  element("retry").addEventListener("click", async () => {
-    if (!registrationIndex || element("retry").disabled) return;
-    const current = registrationIndex;
-    const button = element("retry");
+  // メモと添付それぞれの索引化状態を、対象の資料で再試行する。
+  async function retryIndex(button, current, stillOpen, status) {
+    if (!current || button.disabled) return;
     button.disabled = true;
     try {
       const state = await request("/api/files/" + current.id + "/index", { method: "POST" });
-      if (registrationIndex?.id !== current.id) return;
+      if (!stillOpen()) return;
       showRegistrationIndex({ ...current, ...state, checkAgain: false });
       await monitorIndex(registrationIndex);
     } catch (error) {
-      showStatus("document-index-status", error.message, true);
+      if (stillOpen()) showStatus(status, error.message, true);
     } finally {
       button.disabled = false;
     }
+  }
+  element("retry").addEventListener("click", (event) => {
+    const opening = documentOpening;
+    void retryIndex(event.currentTarget, registrationIndex,
+      () => documentDialog.open && documentOpening === opening, "document-index-status");
+  });
+  attachmentRetry.addEventListener("click", () => {
+    const view = attachmentDetail;
+    void retryIndex(attachmentRetry, view?.index,
+      () => attachmentDialog.open && attachmentDetail === view, "attachment-detail-index-status");
   });
 }

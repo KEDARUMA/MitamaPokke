@@ -1,7 +1,8 @@
 import { Button, Card, Chip } from "@heroui/react";
-import { useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
+import { renderVideoThumbnail } from "./video-thumbnail.js";
 
 const roots = new WeakMap();
 
@@ -15,22 +16,46 @@ function renderRegion(container, contents) {
   flushSync(() => root.render(contents));
 }
 
-// 本文、画像、ラベルを一覧に表示する。
-function LibraryCard({ item, formatLocation, imageUrl, onOpen, onMenu }) {
-  const note = ["text/plain", "text/markdown", "text/html"].includes(item.mimeType);
+// 動画カードは可視範囲に入ったときだけ静止画を取得する。
+function LibraryVideoThumbnail({ id, url, expiresAt, videoUrl }) {
+  const target = useRef(null);
+  const canvas = useRef(null);
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    setReady(false);
+    const controller = new AbortController();
+    renderVideoThumbnail(target.current, canvas.current,
+      (signal) => videoUrl({ id, downloadUrl: url, expiresAt }, signal), controller.signal).then(() => {
+      if (!controller.signal.aborted) setReady(true);
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [id, url, expiresAt, videoUrl]);
+  return (
+    <span ref={target} className="card-video card-image" aria-hidden="true">
+      <svg className="ui-icon" hidden={ready}><use href="#icon-play" /></svg>
+      <canvas ref={canvas} hidden={!ready} />
+    </span>
+  );
+}
+
+// 本文、サムネイル、ラベルを一覧に表示する。
+function LibraryCard({ item, formatLocation, imageUrl, videoUrl, onOpen, onMenu }) {
+  const note = item.noteFormat || ["text/plain", "text/markdown", "text/html"].includes(item.mimeType);
   const menuButton = useRef(null);
+  const thumbnail = item.thumbnailKind === "video" ? (
+    <LibraryVideoThumbnail id={item.thumbnailId} url={item.thumbnail} expiresAt={item.thumbnailExpiresAt} videoUrl={videoUrl} />
+  ) : item.thumbnail && <img className="card-image" src={imageUrl(item.thumbnail)} alt="" loading="lazy" />;
   return (
     <Card render={(props) => <li {...props} />} className="library-card" onClick={(event) => {
       if (!event.target.closest("button, a, summary")) onOpen(item, menuButton.current);
     }}>
       <div>
         <h3>
-          <Button variant="ghost" className="card-content" onPress={() => onOpen(item, menuButton.current)}>
-            {item.thumbnail && (
-              <img className="card-image" src={imageUrl(item.thumbnail)} alt="添付画像" loading="lazy" />
-            )}
+          <Button variant="ghost" className="card-content" onPress={(event) => onOpen(item, event.target)}
+            aria-label={!item.excerpt && thumbnail ? item.name + " を開く" : undefined}>
+            {thumbnail}
             {item.excerpt ? <span className="card-excerpt">{formatLocation(item)}{item.excerpt}</span>
-              : !item.thumbnail && (note ? "メモを開く" : "資料を開く")}
+              : !thumbnail && (note ? "メモを開く" : "資料を開く")}
           </Button>
         </h3>
       </div>
@@ -70,7 +95,7 @@ export function renderLabelNavigation(container, labels, selected, onOpen) {
 export function renderImportHistory(container, jobs, sources, zipSources, progress, busy, onRun) {
   renderRegion(container, jobs.map((job) => (
     <li className="import-job" key={job.id}>
-      <span>{sources[job.source][0]}　{job.fileName}　{progress(job)}</span>
+      <span>{sources[job.source]}　{job.fileName}　{progress(job)}</span>
       {job.state === "needs_source" ? (
         <form className="row" onSubmit={(event) => {
           event.preventDefault();
@@ -80,16 +105,20 @@ export function renderImportHistory(container, jobs, sources, zipSources, progre
           <select name="source" defaultValue="" required aria-label={job.fileName + " の取り込み元"} disabled={busy}>
             <option value="">取り込み元を選ぶ</option>
             {(job.candidates.length ? job.candidates : zipSources).map((source) => (
-              <option key={source} value={source}>{sources[source][0]}</option>
+              <option key={source} value={source}>{sources[source]}</option>
             ))}
           </select>
-          <Button type="submit" variant="ghost" aria-label={job.fileName + " を選んだ形式で取り込む"} isDisabled={busy}>
+          <Button type="submit" variant="ghost" className="icon-label" aria-label={job.fileName + " を選んだ形式で取り込む"} isDisabled={busy}>
+            <svg className="ui-icon" aria-hidden="true" focusable="false"><use href="#icon-import" /></svg>
             選んで取り込む
           </Button>
         </form>
-      ) : job.state !== "complete" && (
-        <Button variant="ghost" aria-label={job.fileName + " の取り込みを再開"}
-          isDisabled={busy} onPress={() => onRun(job)}>取り込みを再開</Button>
+      ) : job.state !== "complete" && !(job.state === "uploading" && job.error) && (
+        <Button variant="ghost" className="icon-label" aria-label={job.fileName + " の取り込みを再開"}
+          isDisabled={busy} onPress={() => onRun(job)}>
+          <svg className="ui-icon" aria-hidden="true" focusable="false"><use href="#icon-play" /></svg>
+          取り込みを再開
+        </Button>
       )}
     </li>
   )));

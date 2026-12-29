@@ -1,5 +1,5 @@
 import { getMimeType } from "@zip.js/zip.js/mime-types";
-import { entryBytes, entryPath, IMPORT_ATTACHMENT_LIMIT, invalidZip, openImportZip } from "./import-archive.js";
+import { entryBytes, entryPath, IMPORT_ATTACHMENT_LIMIT, invalidZip, openKeepImportZip } from "./import-archive.js";
 import { RequestError, originalId, saveOriginal } from "./originals.js";
 import { attachmentStatements } from "./note-attachments.js";
 
@@ -21,9 +21,9 @@ export function isKeepNote(value) {
 
 // ZIPの名前順を再開時の処理順として使う。
 export async function* keepItems(env, object, job) {
-  const archive = await openImportZip(env, object, (path) => KEEP_DIRECTORY.test(path));
+  const archive = await openKeepImportZip(env, object, (path) => KEEP_DIRECTORY.test(path));
   try {
-    const paths = [...archive.entries.keys()].filter(isKeepNotePath).sort();
+    const paths = [...archive.paths].filter(isKeepNotePath).sort();
     if (!paths.length) throw new RequestError(422, "ZIP内にGoogle KeepのメモJSONがありません。");
     for (const path of paths.slice(job.cursor)) {
       yield { total: paths.length, save: () => storeKeepNote(env, archive, path, job.id) };
@@ -47,7 +47,7 @@ async function readNote(entry) {
 
 // ZIPのパスと内容を基に原本IDを付け、同じメモと添付の再保存を防ぐ。
 async function storeKeepNote(env, archive, path, importId) {
-  const { raw, note } = await readNote(archive.entries.get(path));
+  const { raw, note } = await readNote(await archive.get(path));
   if (note.isTrashed === true) return null;
   const id = await originalId("keep:note:" + path + "\n" + raw);
   const existing = await env.DB.prepare("SELECT first_import_id, metadata FROM keep_notes WHERE id = ?").bind(id).first();
@@ -68,7 +68,7 @@ async function storeKeepNote(env, archive, path, importId) {
   const directory = path.slice(0, path.lastIndexOf("/") + 1);
   for (const item of inputs) {
     const relative = entryPath(item.filePath);
-    const entry = archive.entries.get(directory + relative) ?? archive.entries.get(relative);
+    const entry = await archive.get(directory + relative) ?? await archive.get(relative);
     if (!entry) throw new RequestError(422, "Keepのメモが参照する添付ファイルがZIP内にありません。");
     const attachmentId = await originalId("keep:attachment:" + id + ":" + relative);
     const fileName = relative.split("/").at(-1);

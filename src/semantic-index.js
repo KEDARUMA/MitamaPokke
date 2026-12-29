@@ -4,7 +4,8 @@ import { searchableOriginal } from "./library-store.js";
 import { RequestError } from "./originals.js";
 import { embedTimedMedia, timedMediaEnabled } from "./media-index.js";
 import { extractText } from "./text-index.js";
-import { embedImage, embedText, semanticEnabled } from "./workers-ai.js";
+import { findVectorOriginals, vectorSearchEnabled } from "./vector-index.js";
+import { embedText, indexImage, semanticEnabled } from "./workers-ai.js";
 
 // 推論の入力量を抑えつつ、文脈が区切りをまたぐ場合に備える。
 const PASSAGE_SIZE = 1200;
@@ -14,6 +15,8 @@ const BATCH_SIZE = 12;
 const JOB_LEASE_MS = 5 * 60 * 1000;
 const PAGE_SIZE = 128;
 const RESULT_LIMIT = 10;
+// 画像の説明文などを含む索引を、以前のベクトルだけの索引と区別する。
+export const SEARCH_CONTENT_VERSION = 1;
 // 日本語の架空サンプルで関連資料と無関係な資料を比べて決めた初期値。
 const MIN_SIMILARITY = { text: 0.68, image: 0.64, speech: 0.72, scene: 0.66 };
 // 直接推論に渡す画像形式。MIME不明の場合は拡張子を使う。
@@ -39,11 +42,15 @@ export async function scheduleSemanticIndex(env, context, object) {
   const id = object.key;
   try {
     await env.DB.prepare(`
-      INSERT INTO semantic_index (original_id, state, updated_at) VALUES (?, 'pending', ?)
-      ON CONFLICT (original_id) DO UPDATE SET state = 'pending', updated_at = excluded.updated_at
+      INSERT INTO semantic_index (original_id, state, updated_at, content_version) VALUES (?, 'pending', ?, ?)
+      ON CONFLICT (original_id) DO UPDATE SET state = 'pending', updated_at = excluded.updated_at,
+        next_position = CASE WHEN semantic_index.content_version < excluded.content_version THEN 0 ELSE next_position END,
+        content_version = excluded.content_version, run_token = NULL, error = NULL
       WHERE semantic_index.state = 'failed' OR (semantic_index.state = 'skipped' AND ? = 1)
-    `).bind(id, Date.now(), Number(Boolean(
-      imageMimeType(object) || timedMediaEnabled(env, object) || documentKind(env, object) || object.customMetadata?.searchTextKey,
+        OR semantic_index.content_version < excluded.content_version
+    `).bind(id, Date.now(), SEARCH_CONTENT_VERSION, Number(Boolean(
+      imageMimeType(object) || timedMediaEnabled(env, object) || documentKind(env, object)
+        || object.customMetadata?.searchTextKey || object.customMetadata?.noteFormat,
     ))).run();
   } catch {
     return "unavailable";
@@ -77,8 +84,8 @@ async function indexSemanticOriginal(env, id) {
     const mimeType = imageMimeType(object);
     if (mimeType) {
       if (job.next_position === 0) {
-        const vector = await embedImage(env, object, mimeType);
-        if (!await storeBatch(db, id, token, 0, [{ text: "画像の内容", embedding: vector, modality: "image" }])) return;
+        const image = await indexImage(env, object, mimeType);
+        if (!await storeBatch(db, id, token, 0, [{ ...image, modality: "image" }])) return;
       } else {
         await object.body.cancel();
       }
@@ -100,12 +107,14 @@ async function indexSemanticOriginal(env, id) {
     const derived = await readImportedSections(env, object);
     if (derived) await object.body.cancel();
     const sections = derived ?? (kind ? await extractDocument(env, object, kind) : [{ text: await extractText(object) }]);
+    const metadata = await db.prepare("SELECT name, labels FROM current_library_documents WHERE id = ?").bind(id).first();
+    const title = [metadata?.name ?? object.customMetadata?.fileName, ...JSON.parse(metadata?.labels ?? "[]")]
+      .filter(Boolean).join(" ") || "none";
     const passages = sections.flatMap(({ text, location }) => text
       ? splitPassages(text, location ? DOCUMENT_PASSAGE_SIZE : PASSAGE_SIZE).map((piece) => ({ text: piece, location }))
       : []);
     for (let position = job.next_position; position < passages.length; position += BATCH_SIZE) {
       const batch = passages.slice(position, position + BATCH_SIZE);
-      const title = object.customMetadata?.fileName || "none";
       const vectors = await embedText(env, batch.map(({ text, location }) => {
         const sectionTitle = location?.sheetName ? title + " / " + location.sheetName : title;
         return "title: " + sectionTitle + " | text: " + text;
@@ -115,7 +124,7 @@ async function indexSemanticOriginal(env, id) {
     }
     await finishJob(db, id, token, passages.length ? "indexed" : "skipped");
   } catch (error) {
-    await finishJob(db, id, token, "failed");
+    await finishJob(db, id, token, "failed", error instanceof RequestError ? error.message : "資料の内容を索引化できませんでした。");
     if (error instanceof RequestError) console.warn(error.message);
   }
 }
@@ -124,18 +133,20 @@ async function indexSemanticOriginal(env, id) {
 async function storeBatch(db, id, token, offset, passages) {
   const insert = db.prepare(`
     INSERT INTO semantic_passages (
-      original_id, position, excerpt, embedding, modality, start_seconds, end_seconds, document_location
+      original_id, position, excerpt, embedding, modality, start_seconds, end_seconds, document_location, search_text
     )
-    SELECT ?, ?, ?, ?, ?, ?, ?, ?
+    SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
     WHERE EXISTS (SELECT 1 FROM semantic_index WHERE original_id = ? AND run_token = ?)
     ON CONFLICT (original_id, position) DO UPDATE SET
       excerpt = excluded.excerpt, embedding = excluded.embedding, modality = excluded.modality,
       start_seconds = excluded.start_seconds, end_seconds = excluded.end_seconds,
-      document_location = excluded.document_location
+      document_location = excluded.document_location, search_text = excluded.search_text,
+      vector_id = NULL, vector_synced = 0
   `);
   const statements = passages.map(({ text, embedding, modality, start = null, end = null, location }, index) => insert.bind(
     id, offset + index, location ? text : Array.from(text).slice(0, 240).join(""), JSON.stringify(embedding),
-    modality, start, end, location ? JSON.stringify(location) : null, id, token,
+    modality, start, end, location ? JSON.stringify(location) : null,
+    modality === "image" && start !== null ? null : text, id, token,
   ));
   statements.push(db.prepare(`
     UPDATE semantic_index SET next_position = ?, updated_at = ?
@@ -156,11 +167,19 @@ function imageMimeType(object) {
 }
 
 // 取得済みの断片は残し、次に索引化する位置を保持する。
-async function finishJob(db, id, token, state) {
-  await db.prepare(`
-    UPDATE semantic_index SET state = ?, updated_at = ?, run_token = NULL
+async function finishJob(db, id, token, state, error = null) {
+  const update = db.prepare(`
+    UPDATE semantic_index SET state = ?, updated_at = ?, run_token = NULL, error = ?
     WHERE original_id = ? AND run_token = ?
-  `).bind(state, Date.now(), id, token).run();
+  `).bind(state, Date.now(), error, id, token);
+  if (state === "failed") return update.run();
+  return db.batch([
+    db.prepare(`
+      DELETE FROM semantic_passages WHERE original_id = ? AND position >= (
+        SELECT next_position FROM semantic_index WHERE original_id = ? AND run_token = ?
+      )
+    `).bind(id, id, token), update,
+  ]);
 }
 
 // 文字を壊さず、短いテキスト断片を作る。
@@ -186,6 +205,7 @@ function isLowSurrogate(value) {
 // 意味索引が完了した原本を、各原本で最も近い断片の類似度順に返す。
 export async function findSemanticOriginals(env, query) {
   const [searchVector] = await embedText(env, ["task: search result | query: " + query]);
+  if (vectorSearchEnabled(env)) return findVectorOriginals(env, searchVector, MIN_SIMILARITY, RESULT_LIMIT);
   const best = new Map();
   let lastId = "";
   let lastPosition = -1;

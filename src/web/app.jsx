@@ -24,10 +24,26 @@ function App() {
       <Header sidebarOpen={sidebarOpen} onToggleSidebar={() => setSidebarOpen((open) => !open)} />
       <Login />
       <main id="app" hidden={requireToken}>
+        <ShareInbox />
+        <p className="status board-status" id="library-index-status" role="status" />
         <LibraryWorkspace sidebarOpen={sidebarOpen} />
-        <SettingsDialog />
+        <ImportDialog />
+        <dialog className="panel import-close-confirm" id="import-close-confirm" aria-labelledby="import-close-heading"
+          aria-describedby="import-close-description">
+          <h2 id="import-close-heading">インポート画面を閉じますか？</h2>
+          <div id="import-close-description">
+            <p>画面を閉じても、インポートは続きます。</p>
+            <p>設定から「インポート」を開き直すと、進捗を確認できます。</p>
+          </div>
+          <form method="dialog" className="row import-actions">
+            <button type="submit" value="stay" data-modal-close="" autoFocus>表示を続ける</button>
+            <button type="submit" className="primary" value="close">閉じる</button>
+          </form>
+        </dialog>
         <NoteDialog />
+        <AttachmentDetailDialog />
         <AttachmentPreviewDialog />
+        <ParentNotesDialog />
         <DocumentInformationDialog />
         {createPortal(<DocumentMenu />, documentMenuHost)}
       </main>
@@ -43,6 +59,7 @@ function IconDefinitions() {
         <path d={"m15 15 4.5 4.5"} />
       </symbol>
       <symbol id={"icon-close"} viewBox={"0 0 24 24"}><path d={"m6 6 12 12M18 6 6 18"} /></symbol>
+      <symbol id="icon-import" viewBox="0 0 24 24"><path d="M12 3v12m-4-4 4 4 4-4M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4" /></symbol>
       <symbol id="icon-info" viewBox="0 0 24 24">
         <circle cx="12" cy="12" r="9" />
         <path d="M12 11v5m0-8h.01" />
@@ -100,7 +117,6 @@ function IconDefinitions() {
           <circle cx={"12"} cy={"19"} r={"1.65"} />
         </g>
       </symbol>
-      <symbol id={"icon-heading"} viewBox={"0 0 24 24"}><path d={"M5 5v14M15 5v14M5 12h10m3 1 2-1v7m-2 0h4"} /></symbol>
       <symbol id={"icon-bold"} viewBox={"0 0 24 24"}><path d={"M7 12h6a3.5 3.5 0 0 0 0-7H7v14h7a3.5 3.5 0 0 0 0-7H7Z"} /></symbol>
       <symbol id={"icon-italic"} viewBox={"0 0 24 24"}><path d={"M11 5h7M6 19h7m1.5-14-5 14"} /></symbol>
       <symbol id={"icon-bullets"} viewBox={"0 0 24 24"}>
@@ -111,6 +127,20 @@ function IconDefinitions() {
           <circle cx={"4.5"} cy={"18"} r={"1.25"} />
         </g>
       </symbol>
+      <symbol id="icon-undo" viewBox="0 0 24 24"><path d="m9 4-5 5 5 5M4 9h10a5 5 0 0 1 0 10h-3" /></symbol>
+      <symbol id="icon-redo" viewBox="0 0 24 24"><path d="m15 4 5 5-5 5m5-5H10a5 5 0 0 0 0 10h3" /></symbol>
+      <symbol id="icon-strike" viewBox="0 0 24 24"><path d="M17 6c-2-2-8-2-9 1-1 2 1 3 4 4s6 2 6 5c0 4-7 4-10 2M4 12h16" /></symbol>
+      <symbol id="icon-numbered-list" viewBox="0 0 24 24"><path d="M11 7h9m-9 10h9M4.5 6 6 5v5m-1.5 0H7m-3 5c0-2 4-2 4 0 0 1-4 3-4 4h4" /></symbol>
+      <symbol id="icon-checklist" viewBox="0 0 24 24"><path d="m3 6 2 2 3-4m3 3h9m-9 10h9" /><rect x="3" y="14" width="5" height="5" rx=".7" /></symbol>
+      <symbol id="icon-quote" viewBox="0 0 24 24"><path d="M10 7H5v5h5v-2c0 4-2 6-4 7M19 7h-5v5h5v-2c0 4-2 6-4 7" /></symbol>
+      <symbol id="icon-link" viewBox="0 0 24 24"><path d="m10 8 2-2a4 4 0 0 1 6 6l-2 2m-2 2-2 2a4 4 0 0 1-6-6l2-2m1 5 6-6" /></symbol>
+      <symbol id="icon-code" viewBox="0 0 24 24"><path d="m8 7-5 5 5 5m8-10 5 5-5 5m-3-12-2 14" /></symbol>
+      <symbol id="icon-code-block" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="1.5" /><path d="m9 9-3 3 3 3m6-6 3 3-3 3m-2-7-2 8" /></symbol>
+      <symbol id="icon-table" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="1" /><path d="M4 10h16M4 14h16M10 5v14m5-14v14" /></symbol>
+      <symbol id="icon-row-add" viewBox="0 0 24 24"><rect x="3" y="5" width="12" height="14" rx="1" /><path d="M3 10h12M3 14h12M8 5v14m9-5h5m-2.5-2.5v5" /></symbol>
+      <symbol id="icon-column-add" viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="12" rx="1" /><path d="M10 3v12m4-12v12M5 8h14m-7 11.5h5m-2.5-2.5v5" /></symbol>
+      <symbol id="icon-row-remove" viewBox="0 0 24 24"><rect x="3" y="5" width="12" height="14" rx="1" /><path d="M3 10h12M3 14h12M8 5v14m9-5h5" /></symbol>
+      <symbol id="icon-column-remove" viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="12" rx="1" /><path d="M10 3v12m4-12v12M5 8h14m-7 11.5h5" /></symbol>
       <symbol id={"icon-edit"} viewBox={"0 0 24 24"}><path d={"m4 16-.5 4.5L8 20 19 9l-4-4L4 16Zm9-9 4 4m-2-6 1.5-1.5a1.4 1.4 0 0 1 2 0l2 2a1.4 1.4 0 0 1 0 2L19 9"} /></symbol>
       <symbol id={"icon-download"} viewBox={"0 0 24 24"}><path d={"M12 4v10m-4-4 4 4 4-4M5 16v3a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-3"} /></symbol>
       <symbol id={"icon-check"} viewBox={"0 0 24 24"}><path d={"m5 12 4 4 10-10"} /></symbol>
@@ -153,6 +183,13 @@ function Header({ sidebarOpen, onToggleSidebar }) {
             <Button variant="ghost" isIconOnly id={"search-button"} className={"icon-button"} type={"submit"} aria-label={"検索"} title={"検索"}><svg className={"ui-icon"} aria-hidden={"true"} focusable={"false"}><use href={"#icon-search"} /></svg></Button>
           </form>
           <div className={"header-actions"}>
+            <div className="header-import" id="header-import" hidden>
+              <button type="button" className="icon-button" id="header-import-button" aria-label="取り込みの進捗"
+                aria-controls="header-import-status" aria-expanded="false">
+                <span className="import-spinner" aria-hidden="true" />
+              </button>
+              <div className="sort-controls header-import-status" id="header-import-status" hidden />
+            </div>
             <div className={"mode layout-controls"} role={"group"} aria-label={"一覧の表示形式"}>
               <Button variant="ghost" isIconOnly type={"button"} className={"icon-button"} id={"library-cards"} aria-pressed={"true"} aria-label={"カード"} title={"カード"}><svg className={"ui-icon"} aria-hidden={"true"} focusable={"false"}><use href={"#icon-cards"} /></svg></Button>
               <Button variant="ghost" isIconOnly type={"button"} className={"icon-button"} id={"library-list"} aria-pressed={"false"} aria-label={"リスト"} title={"リスト"}><svg className={"ui-icon"} aria-hidden={"true"} focusable={"false"}><use href={"#icon-list"} /></svg></Button>
@@ -191,7 +228,7 @@ function Header({ sidebarOpen, onToggleSidebar }) {
                 </div>
               </div>
             </details>
-            <Button variant="ghost" isIconOnly type={"button"} className={"icon-button"} id={"open-settings"} aria-label={"設定"} title={"設定"}><svg className={"ui-icon"} aria-hidden={"true"} focusable={"false"}><use href={"#icon-settings"} /></svg></Button>
+            <SettingsMenu />
           </div>
         </div>
         <span className={"environment"} id={"preview-label"} hidden>{"ローカル検証"}</span>
@@ -214,6 +251,24 @@ function Login() {
         <p className={"status"} id={"login-status"} role={"status"}></p>
       </section>
     </main>
+  );
+}
+
+// Androidから受け取った内容と保存結果を、ログイン後に表示する。
+function ShareInbox() {
+  return (
+    <section id="share-inbox" className="panel share-inbox" aria-labelledby="share-inbox-title" tabIndex={-1} hidden>
+      <h2 id="share-inbox-title">共有された内容</h2>
+      <div className="share-inbox-content" id="share-inbox-content" hidden>
+        <p id="share-inbox-text" className="note-body" data-format="text" hidden />
+        <ul id="share-inbox-files" hidden />
+      </div>
+      <p className="status" id="share-inbox-status" role="status" />
+      <div className="row" id="share-inbox-actions" hidden>
+        <Button variant="primary" className="primary" type="button" id="share-inbox-save">保存</Button>
+        <Button variant="ghost" type="button" id="share-inbox-cancel">取り消す</Button>
+      </div>
+    </section>
   );
 }
 
@@ -259,36 +314,93 @@ function LibraryWorkspace({ sidebarOpen }) {
   );
 }
 
-function SettingsDialog() {
+// 設定は並べ替えと同じく起点の下に表示する。
+function SettingsMenu() {
   return (
-    <dialog className={"panel"} id={"settings-dialog"} aria-labelledby={"settings-heading"}>
-      <div className={"dialog-heading"}>
-        <h2 id={"settings-heading"}>{"設定"}</h2>
-        <form method={"dialog"}><button>{"閉じる"}</button></form>
+    <details className="settings-dropdown" id="settings-dropdown">
+      <summary className="icon-button" id="open-settings" aria-label="設定" title="設定"><ButtonIcon name="settings" /></summary>
+      <div className="settings-menu">
+        <Button variant="ghost" type="button" className="settings-menu-item icon-label" id="open-import">
+          <ButtonIcon name="import" /><span>インポート</span><ButtonIcon name="chevron" />
+        </Button>
+        <details className="settings-index">
+          <summary className="settings-menu-item"><ButtonIcon name="search" /><span>検索索引</span><ButtonIcon name="chevron" /></summary>
+          <Button variant="ghost" type="button" className="icon-label" id="reindex-library">
+            <ButtonIcon name="search" /> 作成・再試行
+          </Button>
+          <p className="hint">意味検索が有効な場合は、索引化する資料をWorkers AIに送ります。</p>
+          <p className="status" id="reindex-library-status" role="status" />
+        </details>
       </div>
-      <h2 className={"panel-heading"} id={"import-heading"}>{"ノートを取り込む"}</h2>
-      <form id={"import-form"}>
-        <div className={"field"}>
-          <label htmlFor={"import-source"}>{"移行元"}</label>
-          <select id={"import-source"}>
-            <option value={"auto"}>{"ZIPの中身から自動判定"}</option>
-            <option value={"google-keep"}>{"Google Keep"}</option>
-            <option value={"evernote"}>{"Evernote"}</option>
-            <option value={"notion"}>{"Notion"}</option>
-            <option value={"apple-notes"}>{"Apple Notes"}</option>
-            <option value={"onenote"}>{"OneNote"}</option>
-          </select>
+    </details>
+  );
+}
+
+// 公式アイコンを表示するサービスと、それぞれの対応形式。
+const importServices = [
+  ["google-keep", "Google Keep", "ZIP"],
+  ["evernote", "Evernote", "ENEX"],
+  ["notion", "Notion", "ZIP"],
+  ["apple-notes", "Apple Notes", "ZIP / MD / PDF"],
+  ["onenote", "OneNote", "ZIP / ONE"],
+];
+
+// インポートを選んだ後だけ専用の作業画面を開く。
+function ImportDialog() {
+  return (
+    <dialog className="panel" id="import-dialog" aria-labelledby="import-heading">
+      <div className="dialog-heading import-heading">
+        <h2 id="import-heading">インポート</h2>
+        <form method="dialog">
+          <Button variant="ghost" isIconOnly className="icon-button" type="submit" id="close-import"
+            aria-label="閉じる" title="閉じる" data-modal-close="">
+            <ButtonIcon name="close" />
+          </Button>
+        </form>
+      </div>
+      <div>
+        <form id="import-form" className="import-form">
+          <section className="import-support" aria-labelledby="import-support-heading">
+            <h3 id="import-support-heading">対応ファイル形式</h3>
+            <ul className="import-formats" aria-labelledby="import-support-heading">
+              {importServices.map(([key, name, formats]) => (
+                <li key={key}>
+                  <img src={`/import-icons/${key}.png`} alt="" width="34" height="34" />
+                  <span className="import-service-name">{name}</span>
+                  <span>{formats}</span>
+                </li>
+              ))}
+            </ul>
+          </section>
+          <input id="import-file" type="file" accept=".zip,.enex,.md,.markdown,.pdf,.one" hidden />
+          <div className="import-controls">
+            <span id="import-file-name" className="import-file-name" role="status" />
+            <div className="row import-actions">
+              <Button variant="ghost" type="button" className="icon-label" id="import-choose">
+                <ButtonIcon name="file" /> ファイルを選ぶ
+              </Button>
+              <Button variant="ghost" type="button" className="icon-label" id="import-pause" hidden>
+                <ButtonIcon name="pause" /> 一時停止
+              </Button>
+              <button type="submit" className="primary icon-label" id="import-upload" disabled>
+                <ButtonIcon name="import" /> 取り込む
+              </button>
+            </div>
+          </div>
+        </form>
+        <div className="import-progress" id="import-progress" hidden>
+          <div className="import-spinner" id="import-spinner" role="progressbar" aria-labelledby="import-stage" aria-valuemin="0" aria-valuemax="100">
+            <span id="import-progress-value" aria-hidden="true" />
+          </div>
+          <div>
+            <p id="import-stage" role="status" />
+            <p className="hint" id="import-progress-detail" />
+            <p className="hint" id="import-elapsed" />
+          </div>
         </div>
-        <label htmlFor={"import-file"} id={"import-file-label"}>{"エクスポートZIP"}</label>
-        <input id={"import-file"} type={"file"} accept={".zip,application/zip"} required />
-        <p className={"hint"}>{"ZIPを選ぶと、内容を確認して取り込みます。自動判定できない場合は履歴で移行元を選べます。"}</p>
-        <div className={"row actions"}>
-          <Button variant="primary" type={"submit"} className={"primary"} id={"import-upload"}>{"保存して取り込む"}</Button>
-          <Button variant="ghost" type={"button"} id={"import-pause"} hidden>{"一時停止"}</Button>
-        </div>
-      </form>
-      <p className={"status"} id={"import-status"} role={"status"}></p>
-      <ul className={"result-list"} id={"import-jobs"} aria-label={"取り込み履歴"}></ul>
+        <p className="status" id="import-status" role="status" />
+        <ul className="result-list" id="import-jobs" aria-label="取り込み履歴" />
+      </div>
     </dialog>
   );
 }
@@ -298,28 +410,45 @@ function NoteDialog() {
     <dialog className={"panel note-dialog"} id={"document-dialog"} aria-labelledby={"document-title"}>
       <h2 className={"visually-hidden"} id={"document-title"}>{"メモ"}</h2>
       <div className={"note-sheet"}>
-        <div className="mode document-create-tabs" id="document-create-tabs" role="group" aria-label="登録する資料の種類" hidden>
-          <Button variant="ghost" id="text-mode" type="button" className="icon-label" aria-pressed="true">
-            <ButtonIcon name="notes" /> メモ
-          </Button>
-          <Button variant="ghost" id="file-mode" type="button" className="icon-label" aria-pressed="false">
-            <ButtonIcon name="file" /> ファイル
-          </Button>
+        <div className="note-fields">
+          <div className="mode document-create-tabs" id="document-create-tabs" role="group" aria-label="登録する資料の種類" hidden>
+            <Button variant="ghost" id="text-mode" type="button" className="icon-label" aria-pressed="true">
+              <ButtonIcon name="notes" /> メモ
+            </Button>
+            <Button variant="ghost" id="file-mode" type="button" className="icon-label" aria-pressed="false">
+              <ButtonIcon name="file" /> ファイル
+            </Button>
+          </div>
+          <div id="file-fields" className="file-box" hidden>
+            <label className="registration-file-picker">
+              <input id="file" className="visually-hidden" type="file" multiple />
+              ファイルを選択
+            </label>
+            <span className="hint">またはここにドロップ</span>
+            <details id="note-images" className="import-detail" hidden>
+              <summary><span className="icon-label"><ButtonIcon name="paperclip" /> 画像を添付</span></summary>
+              <div className="field">
+                <label htmlFor="image-files">画像ファイル</label>
+                <input id="image-files" type="file" accept="image/png,image/jpeg,image/webp" multiple />
+              </div>
+              <div className="field">
+                <label htmlFor="image-folder">画像フォルダー</label>
+                <input id="image-folder" type="file" webkitdirectory="" multiple />
+              </div>
+            </details>
+          </div>
+          <NoteFormatSelect id="plain-note-format" quick hidden />
+          <div id="document-body" className="document-body note-body" role="textbox" aria-multiline="true" aria-label="メモ本文" />
+          <RichNoteEditor />
+          <div className="field" id="document-label-field" hidden>
+            <input id="document-labels" type="text" aria-label="ラベル" placeholder="#abcd #1234" />
+          </div>
+          <p className="status" id="document-status" role="status" />
+          <p className="status" id="document-index-status" role="status" />
         </div>
-        <div id="file-fields" className="file-box" hidden>
-          <label htmlFor="file">ファイルを選択</label>
-          <input id="file" type="file" />
-        </div>
-        <div id="document-body" className="document-body note-body" role="textbox" aria-multiline="true" aria-label="メモ本文" />
-        <div className="field" id="document-label-field" hidden>
-          <input id="document-labels" type="text" aria-label="ラベル" placeholder="#abcd #1234" />
-        </div>
-        <div id={"document-related"} className={"document-related"}></div>
         <div id="document-attachment-drop" className="attachment-drop-area" hidden>
           <ul id="document-attachments" className="attachment-gallery" aria-label="添付ファイル" hidden />
         </div>
-        <p className="status" id="document-status" role="status" />
-        <p className="status" id="document-index-status" role="status" />
       </div>
       <section className="note-close-confirmation" id="note-close-confirmation" aria-labelledby="note-close-title" hidden>
         <p id="note-close-title">保存せずに閉じますか？</p>
@@ -329,28 +458,128 @@ function NoteDialog() {
         </div>
       </section>
       <footer className={"note-footer"}>
-        <div id={"note-format-tools"} className={"note-format-tools"} role={"group"} aria-label={"書式"} hidden>
-          <Button variant="ghost" isIconOnly type={"button"} className={"icon-button"} data-command={"formatBlock"} data-value={"h2"} aria-label={"見出し"} title={"見出し"}><svg className={"ui-icon"} aria-hidden={"true"} focusable={"false"}><use href={"#icon-heading"} /></svg></Button>
-          <Button variant="ghost" isIconOnly type={"button"} className={"icon-button"} data-command={"bold"} aria-label={"太字"} title={"太字"}><svg className={"ui-icon"} aria-hidden={"true"} focusable={"false"}><use href={"#icon-bold"} /></svg></Button>
-          <Button variant="ghost" isIconOnly type={"button"} className={"icon-button"} data-command={"italic"} aria-label={"斜体"} title={"斜体"}><svg className={"ui-icon"} aria-hidden={"true"} focusable={"false"}><use href={"#icon-italic"} /></svg></Button>
-          <Button variant="ghost" isIconOnly type={"button"} className={"icon-button"} data-command={"insertUnorderedList"} aria-label={"箇条書き"} title={"箇条書き"}><svg className={"ui-icon"} aria-hidden={"true"} focusable={"false"}><use href={"#icon-bullets"} /></svg></Button>
-        </div>
+        <button type="button" className="icon-button" id="retry" aria-label="索引化を再試行" title="索引化を再試行" hidden>
+          <ButtonIcon name="restore" />
+        </button>
         <div className={"note-actions"}>
-          <button type="button" className="icon-button" id="document-more"
-            aria-label="メニュー" title="メニュー" aria-controls="document-menu" aria-expanded="false">
-            <ButtonIcon name="more" />
+          <button type="button" className="icon-button" id="note-parent"
+            aria-label="参照元のメモ" title="参照元のメモ" aria-haspopup="dialog" hidden>
+            <ButtonIcon name="notes" />
+          </button>
+          <button type="button" className="icon-button" id="note-information" aria-label="インフォメーション" title="インフォメーション"
+            aria-haspopup="dialog" aria-controls="document-information-dialog" hidden>
+            <ButtonIcon name="info" />
+          </button>
+          <a className="download icon-button" id="note-download" aria-label="原本をダウンロード" title="原本をダウンロード" hidden>
+            <ButtonIcon name="download" />
+          </a>
+          <button type="button" className="icon-button" id="document-draft-download" aria-label="原本をダウンロード" title="原本をダウンロード" hidden>
+            <ButtonIcon name="download" />
+          </button>
+          <button type="button" className="icon-button" id="note-trash" aria-label="ゴミ箱に移動" title="ゴミ箱に移動" hidden>
+            <ButtonIcon name="trash" />
           </button>
           <button type="button" className="primary icon-button" id="document-save"
             aria-label="保存" title="保存" hidden>
             <ButtonIcon name="check" />
           </button>
-          <button type="button" className="icon-button" id="document-close"
+          <button type="button" className="icon-button" id="document-close" data-modal-close=""
             aria-label="閉じる" title="閉じる">
             <ButtonIcon name="close" />
           </button>
         </div>
       </footer>
     </dialog>
+  );
+}
+
+// 編集欄と操作メニューで同じ形式の選択肢を表示する。
+function NoteFormatSelect({ id, quick = false, hidden }) {
+  return (
+    <select id={id} className={quick ? "note-quick-format" : undefined} aria-label={quick ? "本文の形式" : undefined} data-note-format="" hidden={hidden}>
+      <option value="text">プレーンテキスト</option>
+      <option value="markdown">Markdown</option>
+      <option value="html">HTML</option>
+    </select>
+  );
+}
+
+// MarkdownとHTMLで同じ書式ツールとソース切り替えを使用する。
+function RichNoteEditor() {
+  const commands = [
+    ["toggleBold", "bold", "太字"], ["toggleItalic", "italic", "斜体"], ["toggleStrike", "strike", "取り消し線"],
+    ["toggleBulletList", "bullets", "箇条書き"], ["toggleOrderedList", "numbered-list", "番号付きリスト"],
+    ["toggleTaskList", "checklist", "チェックリスト"], ["toggleBlockquote", "quote", "引用"], ["link", "link", "リンク"],
+    ["toggleCode", "code", "行内コード"], ["toggleCodeBlock", "code-block", "コードブロック"],
+  ];
+  const tableCommands = [
+    ["table", "table", "表を挿入"], ["addRowAfter", "row-add", "行を追加"], ["addColumnAfter", "column-add", "列を追加"],
+    ["deleteRow", "row-remove", "行を削除"], ["deleteColumn", "column-remove", "列を削除"], ["deleteTable", "trash", "表を削除"],
+  ];
+  return (
+    <div id="document-rich-editor" className="note-rich-editor" hidden>
+      <div className="note-rich-controls" data-rich-controls="">
+        <NoteFormatSelect id="rich-note-format" quick />
+        <select className="note-quick-format" data-rich-heading="" aria-label="段落の書式">
+          <option value="" hidden>書式</option>
+          <option value="0">本文</option>
+          {[1, 2, 3, 4, 5, 6].map(level => (
+            <option key={level} value={level}>見出し{level}</option>
+          ))}
+        </select>
+        <div className="note-rich-toolbar" data-rich-toolbar="" role="group" aria-label="書式">
+          {commands.map(([command, icon, label]) => command === "link" ? (
+            <button key={command} type="button" className="icon-button" data-rich-menu-trigger="" popoverTarget="note-link-menu" aria-label={label} title={label}>
+              <ButtonIcon name={icon} />
+            </button>
+          ) : (
+            <button key={command} type="button" className="icon-button" data-rich-command={command} aria-label={label} title={label}>
+              <ButtonIcon name={icon} />
+            </button>
+          ))}
+          <div id="note-link-menu" className="note-rich-format-menu note-rich-link-menu" popover="auto" role="group" aria-label="リンクを編集">
+            <form noValidate>
+              <label htmlFor="note-link-url">リンク先</label>
+              <input id="note-link-url" type="text" inputMode="url" autoComplete="off" spellCheck={false} aria-describedby="note-link-error" />
+              <p id="note-link-error" className="note-rich-link-error" role="status" />
+              <div className="note-rich-link-actions">
+                <button type="button" className="icon-label" data-rich-remove-link=""><ButtonIcon name="close" /> 解除</button>
+                <button type="submit" className="icon-label"><ButtonIcon name="check" /> 適用</button>
+              </div>
+            </form>
+          </div>
+          <button type="button" className="icon-button" data-rich-menu-trigger="" popoverTarget="note-table-menu" aria-label="表" title="表">
+            <ButtonIcon name="table" />
+          </button>
+          <div id="note-table-menu" className="note-rich-format-menu" popover="auto" role="group" aria-label="表の操作">
+            {tableCommands.map(([command, icon, label]) => (
+              <button key={command} type="button" className="icon-label" data-rich-command={command}>
+                <ButtonIcon name={icon} /> {label}
+              </button>
+            ))}
+          </div>
+          <div className="note-rich-history" role="group" aria-label="編集履歴">
+            <button type="button" className="icon-button" data-rich-command="undo" aria-label="元に戻す" title="元に戻す">
+              <ButtonIcon name="undo" />
+            </button>
+            <button type="button" className="icon-button" data-rich-command="redo" aria-label="やり直す" title="やり直す">
+              <ButtonIcon name="redo" />
+            </button>
+          </div>
+        </div>
+        <div className="note-rich-modes" role="group" aria-label="編集表示">
+          <button type="button" className="icon-button" data-rich-mode="visual" aria-pressed="true" aria-label="見たまま編集" title="見たまま編集">
+            <ButtonIcon name="edit" />
+          </button>
+          <button type="button" className="icon-button" data-rich-mode="code" aria-pressed="false" aria-label="コード編集" title="コード編集">
+            <ButtonIcon name="code" />
+          </button>
+        </div>
+      </div>
+      <p className="note-rich-notice" data-rich-notice="" role="status" hidden>この本文にはコードで扱う要素が含まれます。編集には「コード」を使ってください。</p>
+      <div className="note-rich-surface note-rich-visual" data-rich-visual=""/>
+      <div className="note-rich-surface note-rich-code" data-rich-code="" hidden/>
+    </div>
   );
 }
 
@@ -374,7 +603,7 @@ function AttachmentPreviewDialog() {
             <ButtonIcon name="next" />
           </button>
           <div className="attachment-preview-actions">
-            <button id="attachment-preview-close" type="button" className="attachment-preview-control"
+            <button id="attachment-preview-close" type="button" className="attachment-preview-control" data-modal-close=""
               aria-label="プレビューを閉じる" title="プレビューを閉じる">
               <ButtonIcon name="close" />
             </button>
@@ -400,6 +629,62 @@ function AttachmentPreviewDialog() {
           <div id="attachment-preview-name" aria-live="polite" />
         </div>
       </div>
+    </dialog>
+  );
+}
+
+// 添付画面を残したまま、既存のプレビューやメモを手前に表示できるようにする。
+function AttachmentDetailDialog() {
+  return (
+    <dialog id="attachment-detail" className="panel note-dialog" aria-label="添付ファイル">
+      <div className="note-sheet">
+        <div id="attachment-detail-body" className="document-body" />
+        <p id="attachment-detail-status" className="status" role="status" />
+        <p id="attachment-detail-index-status" className="status" role="status" />
+      </div>
+      <footer className="note-footer">
+        <button id="attachment-detail-retry" type="button" className="icon-button" aria-label="索引化を再試行" hidden>
+          <ButtonIcon name="restore" />
+        </button>
+        <div className="note-actions">
+          <button id="attachment-detail-parent" type="button" className="icon-button" aria-label="参照元のメモ"
+            title="参照元のメモ" aria-controls="attachment-detail-parents" hidden>
+            <ButtonIcon name="notes" />
+          </button>
+          <button id="attachment-detail-information" type="button" className="icon-button" aria-label="インフォメーション"
+            title="インフォメーション" aria-haspopup="dialog" hidden>
+            <ButtonIcon name="info" />
+          </button>
+          <a id="attachment-detail-download" className="download icon-button" aria-label="原本をダウンロード"
+            title="原本をダウンロード" hidden>
+            <ButtonIcon name="download" />
+          </a>
+          <button id="attachment-detail-trash" type="button" className="icon-button" aria-label="ゴミ箱に移動" hidden>
+            <ButtonIcon name="trash" />
+          </button>
+          <form method="dialog">
+            <button type="submit" className="icon-button" aria-label="閉じる" title="閉じる" data-modal-close="" autoFocus>
+              <ButtonIcon name="close" />
+            </button>
+          </form>
+        </div>
+        <ul id="attachment-detail-parents" className="parent-notes-list result-list" aria-label="参照元のメモ" hidden />
+      </footer>
+    </dialog>
+  );
+}
+
+// 参照元が複数ある場合だけ、開くメモを選べるようにする。
+function ParentNotesDialog() {
+  return (
+    <dialog className="panel document-information-dialog" id="parent-notes-dialog" aria-labelledby="parent-notes-heading">
+      <div className="dialog-heading">
+        <h2 id="parent-notes-heading">参照元のメモ</h2>
+        <form method="dialog">
+          <button className="icon-button" aria-label="閉じる" title="閉じる" data-modal-close=""><ButtonIcon name="close" /></button>
+        </form>
+      </div>
+      <ul className="parent-notes-list result-list" id="parent-notes-list" />
     </dialog>
   );
 }
@@ -454,7 +739,7 @@ function DocumentInformationDialog() {
       <div className="dialog-heading">
         <h2 id="document-information-title">インフォメーション</h2>
         <form method="dialog">
-          <button type="submit" className="icon-button" aria-label="閉じる" title="閉じる">
+          <button type="submit" className="icon-button" aria-label="閉じる" title="閉じる" data-modal-close="">
             <ButtonIcon name="close" />
           </button>
         </form>
@@ -466,18 +751,10 @@ function DocumentInformationDialog() {
   );
 }
 
-// メモを開いている場合と一覧から開いた場合で、同じ操作メニューを使う。
+// 一覧と検索結果の資料に対する操作を表示する。
 function DocumentMenu() {
   return (
     <div className="note-menu-panel" id="document-menu" popover="auto" role="group" aria-label="メニュー">
-      <div id="document-format-field" hidden>
-        <label htmlFor="document-format">形式</label>
-        <select id="document-format">
-          <option value="text">プレーンテキスト</option>
-          <option value="markdown">Markdown</option>
-          <option value="html">HTML</option>
-        </select>
-      </div>
       <Button variant="ghost" type="button" className="icon-label" id="document-information"
         aria-haspopup="dialog" aria-controls="document-information-dialog">
         <ButtonIcon name="info" /> インフォメーション
@@ -485,20 +762,6 @@ function DocumentMenu() {
       <a className="download icon-label" id="document-download" hidden>
         <ButtonIcon name="download" /> 原本をダウンロード
       </a>
-      <details id="note-images" className="import-detail" hidden>
-        <summary><ButtonIcon name="paperclip" /> 画像を添付</summary>
-        <div className="field">
-          <label htmlFor="image-files">画像ファイル</label>
-          <input id="image-files" type="file" accept="image/png,image/jpeg,image/webp" multiple />
-        </div>
-        <div className="field">
-          <label htmlFor="image-folder">画像フォルダー</label>
-          <input id="image-folder" type="file" webkitdirectory="" multiple />
-        </div>
-      </details>
-      <Button variant="ghost" id="retry" type="button" className="icon-label" hidden>
-        <ButtonIcon name="restore" /> <span id="retry-label">索引化を再試行</span>
-      </Button>
       <Button variant="ghost" type="button" className="icon-label" id="document-trash" hidden />
       <p className="status" id="document-menu-status" role="status" />
     </div>

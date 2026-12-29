@@ -3,6 +3,8 @@ POC_API_TOKEN=
 DOWNLOAD_SIGNING_KEY=
 # 認証付きのWeb画面を使う場合だけ、MCPとは別のランダムな値を設定する。
 WEB_UI_TOKEN=
+# iPhoneの共有ショートカットを使う場合だけ、登録専用のランダムな値を設定する。
+SHARE_INGEST_TOKEN=
 # ChatGPT側の配信ホストを確認した場合だけ、完全一致するホスト名を追記する。
 FILE_DOWNLOAD_HOSTS=files.oaiusercontent.com,sdmntprjapaneast.oaiusercontent.com
 

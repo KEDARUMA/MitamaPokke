@@ -52,15 +52,20 @@ export async function startWebUpload(request, env) {
       .slice(0, 480).toWellFormed();
     if ([".", ".."].includes(metadata.attachmentName)) metadata.attachmentName = "attachment";
   }
+  return { id, partSize: await startMultipartUpload(env, id, size, metadata) };
+}
+
+// 原本とインポートで、保存先のキーを分けながら同じ分割送信処理を使う。
+export async function startMultipartUpload(env, key, size, metadata, httpMetadata) {
   const partSize = Math.max(PART_BYTES, Math.ceil(size / MAX_PARTS));
-  const upload = size ? await env.ORIGINALS.createMultipartUpload(id, { customMetadata: metadata }) : null;
+  const upload = size ? await env.ORIGINALS.createMultipartUpload(key, { customMetadata: metadata, httpMetadata }) : null;
   try {
-    await env.ORIGINALS.put(manifestKey(id), JSON.stringify({ metadata, size, partSize, uploadId: upload?.uploadId }));
+    await env.ORIGINALS.put(manifestKey(key), JSON.stringify({ metadata, size, partSize, uploadId: upload?.uploadId }));
   } catch (error) {
     if (upload) await upload.abort();
     throw error;
   }
-  return { id, partSize };
+  return partSize;
 }
 
 // 申告した容量と一致するバイトだけをメモリに蓄積せずR2に送る。
@@ -88,6 +93,11 @@ export async function writeWebUploadPart(request, env, id, partNumber) {
 
 // 同じ確定要求の再送では、保存済みの原本を返す。
 export async function finishWebUpload(request, env, id) {
+  return finishMultipartUpload(request, env, id, checkWebUploadSize);
+}
+
+// 保存先ごとの容量制約を維持し、同じパート検証と確定処理を使う。
+export async function finishMultipartUpload(request, env, id, checkSize) {
   const { parts } = await uploadJson(request, MAX_PARTS * (MAX_ETAG_LENGTH + 64)) ?? {};
   const manifest = await env.ORIGINALS.get(manifestKey(id));
   if (!manifest) {
@@ -96,7 +106,7 @@ export async function finishWebUpload(request, env, id) {
     throw new RequestError(404, "アップロードが見つかりません。");
   }
   const { metadata, size, partSize, uploadId } = await manifest.json();
-  checkWebUploadSize(env, size);
+  checkSize?.(env, size);
   if (!Array.isArray(parts) || parts.length !== Math.ceil(size / partSize)
       || parts.some((part, index) => part?.partNumber !== index + 1
         || typeof part.etag !== "string" || !part.etag || part.etag.length > MAX_ETAG_LENGTH)) {

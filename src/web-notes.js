@@ -1,8 +1,8 @@
-import { parseDocument } from "htmlparser2";
-import { marked } from "marked";
+import { documentView as parseDocumentView, NOTE_MIME_TYPES as MIME_TYPES, serializeEditedNote } from "./document-view.js";
 import { entryPath } from "./import-archive.js";
 import { attachmentStatements } from "./note-attachments.js";
 import { catalogStatement } from "./library-store.js";
+import { invalidateSemantic, searchSourceStatements } from "./search-data.js";
 import { parseNoteLabels } from "./note-labels.js";
 import { describeOriginal, originalId, readBounded, RequestError, storeOriginal } from "./originals.js";
 import { checkWebUploadSize } from "./web-uploads.js";
@@ -14,10 +14,6 @@ const MAX_FILE_BYTES = 8 * MIB;
 const MAX_REQUEST_BYTES = 24 * MIB;
 // 編集版と検索用テキストをD1のバッチ内で更新できる大きさに抑える。
 const MAX_EDIT_BYTES = 128 * 1024;
-const MIME_TYPES = { text: "text/plain", markdown: "text/markdown", html: "text/html" };
-const TAGS = new Set("p h1 h2 h3 h4 h5 h6 ul ol li blockquote pre code strong em b i del s u br hr table thead tbody tr th td figure figcaption".split(" "));
-const BLOCKS = new Set("p h1 h2 h3 h4 h5 h6 li blockquote pre br hr tr th td figure figcaption div section article".split(" "));
-const OMIT = new Set("script style iframe object embed head template noscript svg math audio video canvas".split(" "));
 
 // ラベルの入力エラーをメモ本文とは別に返す。
 function readNoteLabels(value) {
@@ -125,7 +121,9 @@ export async function saveWebNote(request, env) {
   }
   const limit = format === "text" ? MAX_FILE_BYTES : MAX_MARKUP_BYTES;
   if (source.size > limit) throw new RequestError(413, "メモ本文は" + limit / MIB + " MiBまでです。");
-  const editor = form.get("editor") === "1";
+  const editorMode = form.get("editor");
+  const sourceEditor = editorMode === "source" && format !== "text";
+  const editor = editorMode === "1" || sourceEditor;
   if (!editor) checkWebUploadSize(env, source.size);
   if (editor && source.size > MAX_EDIT_BYTES) throw new RequestError(413, "編集できる本文は128 KiBまでです。");
   const originalBytes = await source.arrayBuffer();
@@ -133,7 +131,7 @@ export async function saveWebNote(request, env) {
   const fileName = source.name.replace(/[\/\\\x00-\x1f\x7f]/g, "_").slice(0, 120).toWellFormed();
   const attachments = newAttachmentPaths(await readNoteAttachments(form, env));
   const images = new Map(attachments.map((file) => [file.path, file]));
-  const content = editor ? editedNoteContent(input, format, images) : input;
+  const content = editor && !sourceEditor ? editedNoteContent(input, format, images) : input;
   const bytes = editor ? new TextEncoder().encode(content) : originalBytes;
   const projection = documentView(content, format, images);
   if (editor && (bytes.byteLength > MAX_EDIT_BYTES || byteSize(projection.text) > MAX_EDIT_BYTES)) {
@@ -143,10 +141,6 @@ export async function saveWebNote(request, env) {
     "web-note", format, fileName, await digest(bytes),
     attachments.map(({ path, id: imageId }) => [path, imageId]).sort(),
   ]));
-  const searchTextKey = "web-note-text/" + id;
-  await env.ORIGINALS.put(searchTextKey, JSON.stringify([{ text: projection.text || fileName }]), {
-    onlyIf: { etagDoesNotMatch: "*" },
-  });
   const originals = new Map();
   for (const { id: imageId, path, data, type, object } of attachments) {
     if (!originals.has(imageId)) {
@@ -155,9 +149,10 @@ export async function saveWebNote(request, env) {
       }));
     }
   }
-  const note = await storeOriginal(env, id, bytes, fileName, mimeType, { noteFormat: format, searchTextKey });
+  const note = await storeOriginal(env, id, bytes, fileName, mimeType, { noteFormat: format });
   const statements = [
     catalogStatement(env.DB, note),
+    ...searchSourceStatements(env.DB, id, [{ text: projection.text || fileName }]),
     ...[...originals.values()].map((object) => catalogStatement(env.DB, object)),
     ...attachmentStatements(env.DB, id, attachments),
   ];
@@ -196,6 +191,7 @@ export async function loadWebNote(env, url, id) {
   }));
   return {
     format, nodes, attachments, labels: JSON.parse(document?.labels ?? "[]"),
+    ...(format !== "text" ? { source: content } : {}),
     trashedAt: document?.trashedAt ?? null, version: edit?.version ?? null,
     editable: byteSize(content) <= MAX_EDIT_BYTES,
     updatedAt: edit?.updatedAt ?? object.uploaded.getTime(),
@@ -254,7 +250,7 @@ export async function saveNoteEdit(request, env, note) {
   } catch {
     throw new RequestError(400, "編集内容を読み取れませんでした。");
   }
-  const { format: requestedFormat, content, version: expected, labels: labelInput, expectedLabels,
+  const { format: requestedFormat, content, contentType, version: expected, labels: labelInput, expectedLabels,
     removedAttachments = [] } = value ?? {};
   const hasContent = requestedFormat !== undefined || content !== undefined;
   const labels = labelInput === undefined ? null : readNoteLabels(labelInput);
@@ -267,6 +263,7 @@ export async function saveNoteEdit(request, env, note) {
   const changesAttachments = uploads.length || removedAttachments.length;
   if ((!hasContent && !labels && !changesAttachments)
       || (hasContent && (!Object.hasOwn(MIME_TYPES, requestedFormat) || typeof content !== "string"))
+      || (contentType !== undefined && (contentType !== "source" || !hasContent || requestedFormat === "text"))
       || (expected !== null && !/^[0-9a-f-]{36}$/.test(expected ?? ""))) {
     throw new RequestError(400, "本文の形式と編集元を確認してください。");
   }
@@ -304,7 +301,8 @@ export async function saveNoteEdit(request, env, note) {
   if (hasContent && byteSize(content) > MAX_EDIT_BYTES) throw new RequestError(413, "編集できる本文は128 KiBまでです。");
   const images = new Map([...retained, ...additions].map((image) => [image.path, image]));
   const format = requestedFormat ?? snapshot?.format ?? sourceFormat;
-  const body = hasContent ? editedNoteContent(content, format, images)
+  const body = hasContent
+    ? contentType === "source" ? content : editedNoteContent(content, format, images)
     : snapshot.body ?? await originalBody(env, await env.ORIGINALS.get(id));
   const { text } = documentView(body, format, images);
   const size = byteSize(body);
@@ -341,11 +339,7 @@ export async function saveNoteEdit(request, env, note) {
     db.prepare("DELETE FROM original_text WHERE original_id = ? AND " + guard).bind(id, id, version),
     db.prepare("INSERT INTO original_text (original_id, position, body) SELECT ?, 0, ? WHERE ? <> '' AND " + guard)
       .bind(id, text, text, id, version),
-    db.prepare(`
-      INSERT INTO semantic_index (original_id, state, updated_at)
-      SELECT ?, 'pending', ? WHERE ${guard}
-      ON CONFLICT (original_id) DO UPDATE SET state = 'pending', updated_at = excluded.updated_at, next_position = 0, run_token = NULL
-    `).bind(id, now, id, version),
+    invalidateSemantic(db, id, guard, [id, version]),
     db.prepare("DELETE FROM semantic_passages WHERE original_id = ? AND " + guard).bind(id, id, version),
   ];
   if (labels) statements.push(db.prepare(
@@ -366,37 +360,9 @@ export async function saveNoteEdit(request, env, note) {
 // D1のサイズ制限には文字数ではなくUTF-8のバイト数を使う。
 function byteSize(text) { return new TextEncoder().encode(text).length; }
 
-// 編集欄のHTMLを安全なノードに変換し、選択された保存形式で組み立てる。
+// 保存時は同梱画像のパスを解決してから本文を出力する。
 function editedNoteContent(content, format, images) {
-  if (format === "text") return content;
-  const { nodes } = documentView(content, "html", images);
-  return nodes.map(format === "html" ? nodeHtml : nodeMarkdown).join("").trim();
-}
-
-// エディターで使う要素から、安全なHTMLの本文を生成する。
-function nodeHtml(node) {
-  const escape = (text) => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
-  if (typeof node === "string") return escape(node);
-  if (node.path) return `<img src="${node.path.split("/").map(encodeURIComponent).join("/")}" alt="${escape(node.alt)}">`;
-  if (node.tag === "br" || node.tag === "hr") return "<" + node.tag + ">";
-  return "<" + node.tag + ">" + node.children.map(nodeHtml).join("") + "</" + node.tag + ">";
-}
-
-// 基本の書式はMarkdown構文にし、表などはMarkdownが扱えるHTMLブロックで保つ。
-function nodeMarkdown(node) {
-  const escape = (text) => text.replace(/[\\`*_[\]<>#~!|+.-]/g, "\\$&");
-  if (typeof node === "string") return escape(node);
-  if (node.path) return "![" + escape(node.alt) + "](" + node.path.split("/").map(encodeURIComponent).join("/") + ")";
-  const children = node.children.map(nodeMarkdown).join("");
-  if (/^h[1-6]$/.test(node.tag)) return "\n\n" + "#".repeat(Number(node.tag[1])) + " " + children.trim() + "\n\n";
-  if (node.tag === "p") return "\n\n" + children + "\n\n";
-  if (["strong", "b", "em", "i", "del", "s"].includes(node.tag)) {
-    const marker = ["strong", "b"].includes(node.tag) ? "**" : ["em", "i"].includes(node.tag) ? "*" : "~~";
-    return marker + children + marker;
-  }
-  if (node.tag === "br") return "  \n";
-  if (node.tag === "hr") return "\n\n---\n\n";
-  return "\n\n" + nodeHtml(node) + "\n\n";
+  return serializeEditedNote(content, format, (src) => imagePath(src, images));
 }
 
 // UTF-8の本文を正規化せず読み取り、別形式は明示的に拒否する。
@@ -437,37 +403,7 @@ function imagePath(src, images) {
   }
 }
 
-// HTMLとMarkdownを同じ表示データと検索用テキストに変換する。
+// 保存済みメモの同梱画像を解決して、本文と検索用テキストを生成する。
 function documentView(content, format, images) {
-  if (format === "text") return { nodes: [{ tag: "p", children: [content] }], text: content };
-  const html = format === "markdown" ? marked.parse(content, { async: false }) : content;
-  const text = [];
-  const walk = (input, depth) => {
-    const nodes = [];
-    for (const node of input) {
-      if (node.type === "text") {
-        nodes.push(node.data);
-        text.push(node.data);
-      } else if (node.name && !OMIT.has(node.name)) {
-        if (node.name === "img") {
-          const alt = node.attribs.alt ?? "";
-          const path = imagePath(node.attribs.src, images);
-          if (alt) text.push(" ", alt, " ");
-          if (path) nodes.push({ path, alt });
-          else if (alt) nodes.push(alt);
-        } else if (depth < 48) {
-          const block = BLOCKS.has(node.name);
-          if (block) text.push("\n");
-          const children = walk(node.children ?? [], depth + 1);
-          if (TAGS.has(node.name)) nodes.push({ tag: node.name, children });
-          else if (block) nodes.push({ tag: "p", children });
-          else for (const child of children) nodes.push(child);
-          if (block) text.push("\n");
-        }
-      }
-    }
-    return nodes;
-  };
-  const nodes = walk(parseDocument(html).children, 0);
-  return { nodes, text: text.join("").replace(/[\t\r ]+/g, " ").trim() };
+  return parseDocumentView(content, format, (src) => imagePath(src, images));
 }

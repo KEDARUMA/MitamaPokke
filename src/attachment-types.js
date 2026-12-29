@@ -16,3 +16,10 @@ export function attachmentMedia(name, type) {
   const kind = mimeType === "application/pdf" ? "pdf" : /^(image|audio|video)\/[a-z0-9.+-]+$/.exec(mimeType)?.[1];
   return { kind, mimeType };
 }
+
+// 閲覧用の本文表示に対応する拡張子を判定する。
+export function attachmentDocumentFormat(name) {
+  if (/\.txt$/i.test(name)) return "text";
+  if (/\.(md|markdown)$/i.test(name)) return "markdown";
+  if (/\.html?$/i.test(name)) return "html";
+}

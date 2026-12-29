@@ -1,4 +1,5 @@
 import { catalogStatement } from "./library-store.js";
+import { attachmentMedia } from "./attachment-types.js";
 import { readBounded, RequestError, signedOriginalLink } from "./originals.js";
 
 // 並べ替えの列と式を固定し、入力から直接SQLに組み込まない。
@@ -11,13 +12,33 @@ const SORT_FIELDS = {
   size: "document.size",
 };
 const PAGE_SIZE = 48;
-// カードで表示できる画像だけを、親メモまたは画像自体から選ぶ。
-const THUMBNAIL = `coalesce((
+// ファイル自身、または親メモの最初の画像・動画をサムネイルに使う。
+const THUMBNAIL_IMAGES = "('image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/avif', 'image/bmp')";
+const THUMBNAIL_EXTENSIONS = ["png", "jpg", "jpeg", "webp", "gif", "avif", "bmp", "mp4", "m4v", "webm", "mov", "ogv"];
+
+// MIMEが付かずに登録されたファイルは、ビューアーと同じ拡張子で判定する。
+function thumbnailCandidate(table) {
+  return `(${table}.mime_type IN ${THUMBNAIL_IMAGES} OR ${table}.mime_type LIKE 'video/%'
+    OR (${table}.mime_type = 'application/octet-stream' AND (
+      ${THUMBNAIL_EXTENSIONS.map((extension) => `lower(${table}.file_name) LIKE '%.${extension}'`).join(" OR ")}
+    )))`;
+}
+
+const THUMBNAIL = `coalesce(
+  CASE WHEN ${thumbnailCandidate("item")} THEN item.id END, (
   SELECT child.id FROM note_attachments AS relation
   JOIN library_items AS child ON child.id = relation.attachment_id
-  WHERE relation.note_id = item.id AND child.mime_type IN ('image/png', 'image/jpeg', 'image/webp')
+  WHERE relation.note_id = item.id AND ${thumbnailCandidate("child")}
   ORDER BY relation.path LIMIT 1
-), CASE WHEN item.mime_type IN ('image/png', 'image/jpeg', 'image/webp') THEN item.id END)`;
+))`;
+
+// 動画の署名付きURLは、サムネイルの遅延読み込み時に更新できるようにする。
+async function thumbnailFields(env, url, thumbnailId, thumbnailName, thumbnailMime) {
+  if (!thumbnailId) return {};
+  const { downloadUrl, expiresAt } = await signedOriginalLink(env, url, thumbnailId);
+  const { kind } = attachmentMedia(thumbnailName, thumbnailMime);
+  return { thumbnail: downloadUrl, thumbnailKind: kind, thumbnailId, thumbnailExpiresAt: expiresAt };
+}
 
 // 以前からあるR2の原本を一覧に追加する。移行位置はD1に残す。
 export async function syncLibrary(env) {
@@ -26,12 +47,13 @@ export async function syncLibrary(env) {
   const page = await env.ORIGINALS.list({
     limit: 64, cursor: state.cursor ?? undefined, include: ["customMetadata"],
   });
-  // 未確定のメモ添付は、メモの保存が成立したときに一覧へ追加する。
+  // 添付用の原本は既存の一覧情報だけを更新し、未確定の添付を新規登録しない。
   const originals = page.objects.filter(({ key, customMetadata }) =>
-    /^(?:[a-f0-9]{32}|[a-f0-9]{64})$/.test(key) && customMetadata?.fileName && customMetadata?.mimeType
-    && customMetadata.noteAttachment !== "staged");
+    /^(?:[a-f0-9]{32}|[a-f0-9]{64})$/.test(key) && customMetadata?.fileName && customMetadata?.mimeType);
+  const markAttachment = env.DB.prepare("UPDATE library_items SET attachment_only = 1 WHERE id = ? AND attachment_only = 0");
   await env.DB.batch([
-    ...originals.map((object) => catalogStatement(env.DB, object)),
+    ...originals.map((object) => object.customMetadata.noteAttachment === "staged"
+      ? markAttachment.bind(object.key) : catalogStatement(env.DB, object)),
     env.DB.prepare(`
       UPDATE library_sync SET cursor = ?, complete = ?
       WHERE singleton = 1 AND complete = 0 AND cursor IS ?
@@ -54,12 +76,13 @@ export async function listLibrary(env, params, url) {
   const labelOrder = sort === "label" ? "(json_array_length(document.labels) = 0) ASC, " : "";
   const [items, labels] = await env.DB.batch([
     env.DB.prepare(`
-      SELECT document.*, ${THUMBNAIL} AS thumbnailId,
+      SELECT document.*, thumb.id AS thumbnailId, thumb.file_name AS thumbnailName, thumb.mime_type AS thumbnailMime,
         json_extract(keep.metadata, '$.title') AS keepTitle,
         (SELECT substr(text.body, 1, 240) FROM original_text AS text
          WHERE text.original_id = document.id AND text.position = 0) AS excerpt
       FROM current_library_documents AS document
       JOIN library_items AS item ON item.id = document.id
+      LEFT JOIN library_items AS thumb ON thumb.id = ${THUMBNAIL}
       LEFT JOIN keep_notes AS keep ON keep.id = item.id AND NOT EXISTS (
         SELECT 1 FROM note_edits WHERE original_id = item.id
       )
@@ -76,12 +99,12 @@ export async function listLibrary(env, params, url) {
     `),
   ]);
   return {
-    items: await Promise.all(items.results.slice(0, PAGE_SIZE).map(async ({ thumbnailId, keepTitle, ...item }) => {
+    items: await Promise.all(items.results.slice(0, PAGE_SIZE).map(async ({ thumbnailId, thumbnailName, thumbnailMime, keepTitle, ...item }) => {
       let excerpt = item.excerpt;
       if (keepTitle && excerpt?.startsWith(keepTitle + "\n\n")) excerpt = excerpt.slice(keepTitle.length + 2);
       if (keepTitle && excerpt) excerpt = excerpt.split(/\n\n(?:ラベル|添付): /, 1)[0];
       return { ...item, excerpt, labels: JSON.parse(item.labels),
-        ...(thumbnailId ? { thumbnail: (await signedOriginalLink(env, url, thumbnailId)).downloadUrl } : {}) };
+        ...await thumbnailFields(env, url, thumbnailId, thumbnailName, thumbnailMime) };
     })),
     labels: labels.results.map(({ name }) => name),
     nextOffset: items.results.length > PAGE_SIZE ? offset + PAGE_SIZE : null,
@@ -98,13 +121,15 @@ export async function describeLibraryMatches(env, url, matches) {
       coalesce(document.createdAt, item.uploaded_at) AS createdAt,
       coalesce(document.updatedAt, item.uploaded_at) AS updatedAt,
       coalesce(document.labels, '[]') AS labels, coalesce(document.size, item.size) AS size,
-      coalesce(document.mimeType, item.mime_type) AS mimeType, ${THUMBNAIL} AS thumbnailId
+      coalesce(document.mimeType, item.mime_type) AS mimeType,
+      thumb.id AS thumbnailId, thumb.file_name AS thumbnailName, thumb.mime_type AS thumbnailMime
     FROM library_items AS item LEFT JOIN current_library_documents AS document ON document.id = item.id
+    LEFT JOIN library_items AS thumb ON thumb.id = ${THUMBNAIL}
     WHERE item.id IN (${placeholders})
   `).bind(...matches.map(({ id }) => id)).all();
-  const metadata = new Map(await Promise.all(results.map(async ({ thumbnailId, ...row }) => [row.id, {
+  const metadata = new Map(await Promise.all(results.map(async ({ thumbnailId, thumbnailName, thumbnailMime, ...row }) => [row.id, {
     ...row, labels: JSON.parse(row.labels),
-    ...(thumbnailId ? { thumbnail: (await signedOriginalLink(env, url, thumbnailId)).downloadUrl } : {}),
+    ...await thumbnailFields(env, url, thumbnailId, thumbnailName, thumbnailMime),
   }])));
   return matches.map((match) => ({ ...match, ...metadata.get(match.id) }));
 }
@@ -136,5 +161,5 @@ export async function updateLibraryItem(request, env, id) {
     throw new RequestError(400, "ラベル、またはゴミ箱の変更を一件ずつ指定してください。");
   }
   if (!(await statement.run()).meta.changes) throw new RequestError(404, "資料が見つかりません。");
-  return { id };
+  return { id, metadataChanged: typeof changes.label === "string" };
 }

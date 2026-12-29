@@ -8,6 +8,83 @@ MCPとHTTP APIから登録した原本をR2に保存し、期限付きリンク�
 
 ブラウザ用のローカル検証画面で原本登録と本文検索を試せます。個人PlusのChatGPT WebからSecure MCP Tunnel経由で本文を検索し、添付のテキスト・画像・音声・動画・PDF・Excelの原本が一致することを確認しました。Workers AIを有効にした検証環境では、ChatGPTの会話から言い換えでテキストを検索できることも確認しました。画像・音声・動画・PDF・Excelの索引化と、各ノートアプリの書き出しの取り込みにも対応しています。
 
+## 自分のCloudflareアカウントにデプロイする
+
+[Cloudflareアカウントを作成](https://dash.cloudflare.com/sign-up)し、メールアドレスの確認とカード登録を済ませます。Node.js 24以上を用意し、cloneしたフォルダーのターミナルで実行します。
+
+```sh
+npm ci
+npm run setup:cloudflare
+```
+
+1. ターミナルで `1. 日本語` または `2. English` を選びます。「ブラウザーで開きますか？」でEnterを押すと、認証URLが既定のブラウザーで開きます。表示されたコードを入力し、自分のCloudflareアカウントでログインして権限を承認します。ターミナルに戻り、デプロイ先を選びます。このアカウントのメールアドレスがMitamaPokkeの所有者になります。
+2. R2やZero Trust Freeが未設定の場合は、「ブラウザーで開きますか？」でEnterを押してCloudflareの有効化画面を開きます。Cloudflareが求める規約や無料枠を超えた場合の課金条件は本人が確認します。有料プランが必要と表示されたら、ターミナルで `Ctrl+C` を押して終了してください。スクリプトからのプラン変更や決済は行いません。[R2の有効化](https://developers.cloudflare.com/r2/get-started/) · [Zero Trustのセットアップ](https://developers.cloudflare.com/cloudflare-one/setup/)
+3. スクリプトがD1・R2・Vectorize・Workers AIを接続し、データが空の状態でWorkerをデプロイします。初回に `workers.dev` の名前を求められたら、ターミナルで入力します。Webの所有者限定ログインと、MCP・外部APIのManaged OAuthもここで設定します。
+4. 「ブラウザーで開きますか？」でEnterを押して公開URLを開き、同じメールアドレスでCloudflareにログインします。ターミナルに表示された使い切りコードを入力し、今後のWebログイン方法を選びます。Cloudflareアカウントを選ぶとそのまま資料一覧が開きます。専用のIDとパスワードを選ぶと、その場で登録でき、次回から同じ公開URLで使えます。
+
+このスクリプトで公開した既存環境は、同じフォルダーで再実行するとD1のデータを保持したまま新しいWebログインに対応します。登録済みの所有者はCloudflareログインを継続します。方式を選び直す場合は、[初期設定のリセット](#初期設定をやり直す)を使います。MCPと外部APIはManaged OAuthで利用できます。
+
+WebのOAuthログインには、Cloudflare、Google、Google Workspace、GitHub、Microsoft Entra ID、Facebook、LinkedIn、Okta、OneLoginが使えます。Cloudflare以外を使う場合は、使うサービスをCloudflare Zero Trustの「Integrations → Identity providers」に登録してから、`npm run setup:cloudflare` を再実行します。登録済みの方式が初期設定に追加されます。選んだサービスでログインし、表示されたアカウントを確認して登録します。セットアップに使ったCloudflareユーザーとメールアドレスが異なるアカウントも登録できます。[Cloudflareの認証プロバイダー設定](https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/)
+
+VectorizeとCloudflare Accessの反映は、処理ごとに最大5分待ちます。待っている処理と残りの待機時間が表示され、反映されると自動で先に進みます。`Ctrl+C` で中断できます。
+
+途中で止まった場合は、同じフォルダーで `npm run setup:cloudflare` を再実行します。作成済みのリソースを再利用します。認証が切れた場合は `npm run setup:cloudflare -- --reauthenticate` で再認証できます。セットアップの進捗とシークレットはGit管理対象外の `.wrangler/cloudflare-setup/` に保存します。
+
+MCPの接続先は公開URLの `/mcp` です。接続時に、初期設定で登録したOAuthプロバイダーと同じアカウントでログインします。Webで専用IDとパスワードを選んだ場合は、MCPではセットアップ時のCloudflareアカウントを使います。外部API（`/api/…`）もセットアップ時のCloudflareアカウントで認証します。
+
+既存の公開環境は、同じフォルダーで `npm run setup:cloudflare` を一度実行してMCPの認証設定を更新し、MCPクライアントを再接続してください。以前にWebのOAuthを登録した環境でMCPの認証が通らない場合は、登録済みの方式でWebにログインしてから接続してください。
+
+Managed OAuthに登録するクライアントがHTTPSのコールバックURLを指定している場合は、初回の起動時に `--redirect-uri` を渡します。複数のURLを登録する場合はオプションを繰り返します。公開後に追加する場合は、Cloudflare AccessでMCPまたは外部APIに対応するアプリのManaged OAuth設定を使います。[Managed OAuth](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/managed-oauth/)
+
+```sh
+npm run setup:cloudflare -- --redirect-uri https://client.example.com/oauth/callback
+```
+
+### 手動でデプロイする
+
+1. clone先で `npm ci` を実行します。自分のCloudflareアカウントでZero Trustを有効にし、`wrangler.self-hosted.example.jsonc` を `wrangler.self-hosted.jsonc` にコピーします。設定に自分のアカウントIDと、作成したD1・R2の情報を入れます。Vectorizeは256次元・コサイン類似度の索引を作り、`original_id` の文字列メタデータ索引を追加します。[Vectorizeの作成手順](#cloudflare本番のvectorize)
+2. `.dev.vars.self-hosted.json` に次の値をJSONで設定します。初期設定コードとダウンロード署名鍵は、別々に `openssl rand -hex 32` で生成します。Workers AIのアカウントIDには自分のCloudflareアカウントIDを設定し、同じアカウントで発行した推論用APIトークンを使います。
+
+   ```json
+   {
+     "ACCESS_OWNER_EMAIL": "owner@example.com",
+     "INITIAL_SETUP_CODE": "生成した64桁の16進コード",
+     "DOWNLOAD_SIGNING_KEY": "別に生成した64桁の16進鍵",
+     "WORKERS_AI_ACCOUNT_ID": "自分のCloudflareアカウントID",
+     "WORKERS_AI_API_TOKEN": "自分のWorkers AI APIトークン"
+   }
+   ```
+
+3. 自分のアカウントへデプロイします。Wranglerはセットアップとデプロイに使い、普段は発行されたURLをブラウザで開きます。
+
+   ```sh
+   npx wrangler d1 migrations apply DB --remote --config wrangler.self-hosted.jsonc
+   npx wrangler deploy --config wrangler.self-hosted.jsonc --secrets-file .dev.vars.self-hosted.json
+   ```
+
+4. Cloudflare Accessで公開ホスト名を保護するSelf-hostedアプリを登録します。使うログイン方式を選び、`ACCESS_OWNER_EMAIL` と同じメールアドレスだけを許可するポリシーを作成します。Managed OAuthを有効にし、接続するMCPクライアントや外部APIクライアントのリダイレクトURIを登録します。添付の期限付きリンクをクライアントから取得できるように、`/files/*` はパス単位のBypassにします。この入口ではWorkerが署名と期限を検証します。[Workerを保護する](https://developers.cloudflare.com/workers/configuration/cloudflare-access/) · [Managed OAuth](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/managed-oauth/) · [パスの優先順位](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/app-paths/)
+5. ブラウザで公開URLを開き、Accessで本人としてログインします。`/setup` で使い切りコードを入力すると所有者登録が完了し、資料一覧が開きます。登録後は `/setup` が `404` になり、次回からはAccessのログインで資料一覧を開けます。
+
+MCPには公開URLの `/mcp` を指定し、外部APIは同じURLの `/api/…` を使います。OAuth対応のクライアントでAccessの認証を完了すると利用できます。固定トークンを使う既存のショートカットなどは、Access設定で使う場合はOAuth対応のクライアントへ切り替えます。
+
+### 初期設定をやり直す
+
+コードの入力間違いではコードを消費しません。送信直後に通信が切れた場合は、公開URLのトップを開き直します。登録済みなら資料一覧が開き、未登録なら `/setup` で再試行できます。
+
+セットアップスクリプトで公開した環境では、同じフォルダーで次を実行すると新しいコードが発行されます。
+
+```sh
+npm run setup:cloudflare -- --reset-setup
+```
+
+手動でデプロイした環境では、リセット対応版をデプロイし、対象D1にマイグレーションを適用したうえで、Cloudflareを管理できる端末で実行します。`--remote` は本番D1、`--local` は指定した設定ファイルのローカルD1を対象にします。
+
+```sh
+node scripts/reset-setup.mjs --remote --config wrangler.self-hosted.jsonc
+```
+
+表示された新しいコードを使い、同じ許可済みアカウントで `/setup` を完了します。セットアップスクリプトで公開した環境では、ここでログイン方法を選び直します。以前のコードとMitamaPokkeのWebセッションは無効になり、設定完了後はページが再び `404` になります。メモ、添付、検索索引はそのままです。新しいコードを確認できなかった場合も、コマンドを再実行して発行し直せます。
+
 ## ローカルで試す
 
 Node.js 24以上とnpmが必要です。
@@ -83,13 +160,52 @@ MCPでは `get_original` で状態を確認し、`search_originals` で本文を
 
 個人Cloudflareアカウントの `WORKERS_AI_ACCOUNT_ID` と、同じアカウントに限定した `WORKERS_AI_API_TOKEN` を `.dev.vars` に設定してから、`npm run db:migrate` と `npm run dev:preview` を実行します。トークンの作成手順は [CloudflareのREST APIガイド](https://developers.cloudflare.com/workers-ai/get-started/rest-api/) を参照してください。
 
-有効にすると、登録時はテキストのファイル名と本文、または画像の原本を、意味検索時は検索語を `@cf/google/embeddinggemma-2` に送ります。画像の意味索引は PNG・JPEG・WebP に対応し、検索語からテキストと画像を同時に探せます。原本と検索索引はローカルに保存します。推論にはCloudflareの利用量が発生します。検証には架空の資料を使ってください。
+有効にすると、登録・変更時に検索索引を更新します。テキストと画像のベクトルは `@cf/google/embeddinggemma-2` で作成します。PNG・JPEG・WebPの画像の説明文と読み取れる文字は `@cf/google/gemma-4-26b-a4b-it` で取得します。検索用テキストとベクトル、処理状態はD1に保存し、原本はR2に保存します。推論にはCloudflareの利用量が発生します。
 
-検索方式は `text`（部分一致）、`semantic`（意味検索）、`hybrid`（両方）から選べます。HTTP APIのJSONとMCPツールで同じ `mode` を指定できます。方式を省略すると、Workers AIが有効な環境は `hybrid`、通常のローカル環境は `text` です。両方を使う検索で推論に失敗した場合は部分一致の結果と失敗状態を返します。
+検索方式は `text`（ファイル名・ラベル・本文・説明文などの部分一致）、`semantic`（意味検索）、`hybrid`（両方）から選べます。HTTP APIのJSONとMCPツールで同じ `mode` を指定できます。方式を省略すると、Workers AIが有効な環境は `hybrid`、通常のローカル環境は `text` です。両方を使う検索で推論に失敗した場合は部分一致の結果と失敗状態を返します。
 
 意味検索で候補を絞るコサイン類似度の初期値は、テキストが0.68、画像が0.64です。架空の日本語メモと画像を使い、関連する資料と無関係な資料を比較して調整しました。
 
-既存のローカル環境には `npm run db:migrate` でマイグレーションを適用します。登録済みの資料は、認証付きの `POST /api/files/{id}/index` で意味索引を作成できます。同じ操作で、失敗した処理や対象外になっていた対応形式の画像を再試行できます。
+既存のローカル環境には `npm run db:migrate` でマイグレーションを適用します。「設定 → 既存資料の検索索引を作成・再試行」で未索引の資料を処理できます。個別の資料やその添付は、資料画面の再試行ボタンまたは認証付きの `POST /api/files/{id}/index` で指定できます。未処理や失敗はD1に残り、原本を再アップロードせずに再試行できます。
+
+### Cloudflare本番のVectorize
+
+本番Workerに `VECTORIZE` をバインドすると、意味検索はVectorizeから近い候補を取得し、D1で資料の公開状態と最新の断片を確認します。ベクトルはD1にも保存し、同期の再試行に使います。Vectorizeのバインディングがないローカル環境では、D1のベクトルで検索できます。
+
+作成済みの本番環境は `wrangler.jsonc` の `production` に設定しています。本番用D1のマイグレーションと再デプロイには `--env production` を指定します。初回デプロイで設定したシークレットは、通常の再デプロイでも保持されます。
+
+```sh
+npx wrangler d1 migrations apply DB --remote --env production
+npx wrangler deploy --env production
+```
+
+新しいCloudflare環境を構築する場合は、以下の手順で索引を作成します。
+
+1. 本番Workerと同じCloudflareアカウントで、256次元、コサイン類似度の索引を作り、`original_id` の文字列メタデータ索引を作ります。
+
+   ```sh
+   npx wrangler vectorize create mitamapokke-semantic --dimensions=256 --metric=cosine
+   npx wrangler vectorize create-metadata-index mitamapokke-semantic --property-name=original_id --type=string
+   ```
+
+2. 本番D1にマイグレーションを適用します。本番のWrangler設定に、既存のD1・R2設定と合わせて次の項目を設定してデプロイします。`vars` に既存の項目がある場合はそこに追加します。
+
+   ```jsonc
+   "vectorize": [{ "binding": "VECTORIZE", "index_name": "mitamapokke-semantic" }],
+   "triggers": { "crons": ["* * * * *"] },
+   "vars": { "VECTORIZE_READS": "0" }
+   ```
+
+3. Cronは1回につき最大64ベクトルをD1から同期します。既存の埋め込みもそのまま使います。本番D1で次のSQLを実行し、未同期件数が0になったら、Vectorizeへの反映を数秒待って `VECTORIZE_READS` を `"1"` に変更し再デプロイします。
+
+   ```sql
+   SELECT count(*) AS pending_vectors
+   FROM semantic_passages AS passage
+   JOIN semantic_index AS state ON state.original_id = passage.original_id
+   WHERE passage.vector_synced = 0 AND state.state = 'indexed';
+   ```
+
+新規登録や編集のベクトルは、埋め込み作成のあとに次回以降のCronで反映します。検索は種別ごとに近い断片から候補を取得します。少数の資料やゴミ箱の資料が候補の大部分を占める場合は、追加で候補を取得します。Vectorizeの取得件数と検索フィルターの上限に達した場合、結果が10件に満たないことがあります。
 
 ### 音声・動画の時刻付き検索
 
@@ -114,9 +230,11 @@ PDFは文字レイヤーをページごとに読み取ります。Excelの `.xls
 
 ### エクスポートZIPの自動判定
 
-「設定」から「ノートを取り込む」を開きます。既定の「ZIPの中身から自動判定」を使うと、ZIPを保存し、内容から取り込み元を特定できた場合に処理を開始します。判定にはKeepのメモJSON、Notionのページ・データベースのIDや分割ZIP、OneNoteのセクションのヘッダー、Apple Notesで作成されたことを示すPDF内の情報を使います。ZIP自体の名前は判定に使いません。
+「設定 → インポート」でエクスポートファイルを選び、「取り込む」を押します。ZIPは中身から取り込み元を判定します。判定にはKeepのメモJSON、Notionのページ・データベースのIDや分割ZIP、OneNoteのセクションのヘッダー、Apple Notesで作成されたことを示すPDF内の情報を使います。ZIP自体の名前は判定に使いません。
 
-手がかりのないMarkdown・PDFなどや、複数の対応形式が混在するZIPでは、取り込み履歴から形式を選びます。その場で保存済みZIPを使うので、再アップロードは不要です。EvernoteのENEXや単体のMarkdown・PDF・OneNoteセクションは、画面で移行元を選んで取り込めます。
+手がかりのないZIPや複数の対応形式が混在するZIPでは、取り込み履歴から形式を選びます。その場で受信済みのZIPを使うので、再アップロードは不要です。単体のENEX・Markdown・PDF・OneNoteセクションは拡張子から判定します。
+
+対応サービスのアイコンは各サービスの公式ストア掲載画像を使用しています。[Google Keep](https://play.google.com/store/apps/details?id=com.google.android.keep)・[Evernote](https://apps.apple.com/us/app/id281796108)・[Notion](https://apps.apple.com/us/app/id1232780281)・[Apple Notes](https://apps.apple.com/us/app/id1110145109)・[Microsoft OneNote](https://apps.apple.com/us/app/id410395246)。Evernoteと象のロゴはBending Spoons US Inc.の商標です。
 
 ### Google Keepの取り込み
 
@@ -132,11 +250,25 @@ HTTPS環境で `WEB_UI_TOKEN` をWorkerのシークレットに設定すると�
 
 `npm run dev:preview` では、`127.0.0.1` のWeb画面でログインを省略します。スマホ向けにローカルHTTPSを用意した場合は、起動時に `--var LOCAL_WEB_PREVIEW_ORIGIN:https://192.168.0.26:8787` のように実際のHTTPSオリジンを指定すると、そのURLのWeb画面でもログインを省略できます。そのURLに接続できる端末から、登録済みの資料を閲覧・編集できます。
 
+同じWi-FiのスマホからHTTPで開く場合は、`.dev.vars` に `WEB_UI_TOKEN` を設定し、MacのWi-Fi IPアドレスを使って起動します。スマホとMacの両方でWebアクセストークンが必要です。
+
+```sh
+npm run dev -- --ip 0.0.0.0 --port 8787 --var LOCAL_WEB_HTTP_ORIGIN:http://192.168.0.160:8787
+```
+
+Macの有線LAN側のアドレスでも開く場合は、`LOCAL_WEB_HTTP_ORIGIN` に2つのオリジンをカンマ区切りで指定します。
+
+スマホの動作確認でログインを省略する場合は、以下のコマンドで起動します。`127.0.0.1` と `192.168.0.*` のポート `8787` が対象です。これらのURLに接続できる端末は、登録済みの資料を閲覧・編集できます。
+
+```sh
+npm run dev -- --ip 0.0.0.0 --port 8787 --var 'LOCAL_WEB_HTTP_PREVIEW_ORIGIN:http://127.0.0.1:8787,http://192.168.0.*:8787'
+```
+
 再開には、ZIPの原本を保存したR2と取り込み履歴を記録したD1の両方が必要です。Workerを更新する場合も同じR2とD1を使います。運用環境で架空のZIPの保存・再開まで確認してから、実データを取り込んでください。
 
 ### EvernoteとNotionの取り込み
 
-「ノートを取り込む」の「移行元」で形式を選び、書き出したファイルをそのまま指定します。ファイルの保存後は、Keepと同じ履歴から一時停止した取り込みを再開できます。再投入時は、同じノートやページと添付を再利用します。
+「設定 → インポート」で、書き出したファイルをそのまま指定します。ファイルの送信後は、Keepと同じ履歴から一時停止した取り込みを再開できます。再投入時は、同じノートやページと添付を再利用します。
 
 - **Evernote**はUTF-8のENEXを使用します。タイトル、本文、タグ、書き出しに含まれる作成・更新日時、添付を移行します。本文を検索用のテキストとして保存し、もとのENEXもローカルに保持します。暗号化された本文はENEXに残ります。[Evernote公式のENEX書き出し手順](https://help.evernote.com/hc/en-us/articles/209005557-Export-Notes-and-Notebooks-as-ENEX-or-HTML)
 - **Notion**はサブページを含めた「Markdown & CSV」のZIPを使用します。ページ階層、データベースのCSVの値、Markdownから参照される同梱添付を移行します。MarkdownとCSVは元のバイト列を保持します。検索結果の詳細から階層と元ファイル名を確認できます。[Notion公式の書き出し手順](https://www.notion.com/help/export-your-content)
@@ -168,6 +300,8 @@ npm run dev:documents
 [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) · [MCPのファイル入力仕様](https://developers.openai.com/plugins/reference)
 
 ## 設計資料
+
+[スマホの共有メニューから登録する](docs/mobile-sharing.md)
 
 [デザインルール](docs/design-rules.md)
 

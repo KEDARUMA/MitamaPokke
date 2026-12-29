@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
+import { createHash, pbkdf2Sync } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { after, before, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
+import { unstable_splitSqlQuery } from "wrangler";
 import { build } from "esbuild";
 import { TextReader, Uint8ArrayReader, Uint8ArrayWriter, ZipWriter } from "@zip.js/zip.js/index-native.js";
+import { findVectorOriginals, syncVectorIndex, vectorSearchEnabled } from "../src/vector-index.js";
 
 // テスト専用の固定値。実サービスでは別々のランダム値を使う。
 const token = "test-token-unused-outside-miniflare-001";
@@ -27,7 +30,7 @@ let outgoingRequests = 0;
 // 本番と同じ方法で依存ライブラリとHTMLをまとめてテストに渡す。
 const workerBundle = await build({
   entryPoints: ["src/index.js"], bundle: true, write: false, format: "esm", platform: "browser",
-  loader: { ".html": "text", ".txt": "text" },
+  loader: { ".html": "text", ".txt": "text", ".png": "binary", ".svg": "text" },
 });
 const workerOptions = {
   modules: [
@@ -58,9 +61,12 @@ async function migrate(worker) {
     "0007_note_imports.sql",
     "0008_original_text_pages.sql",
     "0009_import_source_detection.sql", "0010_note_attachments.sql", "0011_library.sql", "0012_note_edits.sql",
+    "0013_attachment_only.sql", "0014_search_content.sql", "0015_vectorize.sql", "0016_instance_owner.sql",
+    "0017_instance_setup_reset.sql", "0018_owner_login.sql", "0019_owner_oauth_provider.sql", "0020_expand_owner_oauth_providers.sql",
+    "0021_link_owner_oauth_account.sql", "0022_background_import.sql",
   ]) {
     const sql = await readFile(new URL("../migrations/" + file, import.meta.url), "utf8");
-    const statements = sql.split(";").map((statement) => statement.trim()).filter(Boolean);
+    const statements = unstable_splitSqlQuery(sql);
     await db.batch(statements.map((statement) => db.prepare(statement)));
   }
 }
@@ -163,13 +169,300 @@ test("Web認証を保護し、ローカルプレビューの指定オリジン�
   assert.equal((await worker.dispatchFetch(base + "/api/imports", { headers: auth })).status, 200);
 });
 
+test("Accessの本人確認と使い切りの初期設定でWeb・MCP・APIを保護する", async (t) => {
+  const email = "owner@example.test";
+  const code = "b".repeat(64);
+  const worker = new Miniflare(convertV4MiniflareOptions({
+    ...workerOptions,
+    bindings: {
+      ...workerOptions.bindings, AUTH_MODE: "cloudflare-access", ACCESS_OWNER_EMAIL: email, INITIAL_SETUP_CODE: code,
+    },
+    modules: [
+      { type: "ESModule", path: "./access-test-worker.js", contents: `
+        import worker from "./src/index.js";
+        export default {
+          fetch(request, env, ctx) {
+            const email = request.headers.get("x-test-access-identity");
+            const access = email ? { async getIdentity() { return { email }; } } : undefined;
+            return worker.fetch(request, env, { access, waitUntil: ctx.waitUntil.bind(ctx) });
+          },
+        };
+      ` },
+      ...workerOptions.modules,
+    ],
+  }));
+  t.after(() => worker.dispose());
+  await migrate(worker);
+
+  const access = { "x-test-access-identity": email };
+  const call = (path, options) => worker.dispatchFetch(base + path, { redirect: "manual", ...options });
+  assert.equal((await call("/setup", { headers: { "cf-access-authenticated-user-email": email } })).status, 404);
+  assert.equal((await call("/api/library", { headers: auth })).status, 401);
+  assert.equal((await call("/", { headers: { "x-test-access-identity": "other@example.test" } })).status, 403);
+  const ownerHome = await call("/", { headers: access });
+  assert.equal(ownerHome.status, 303);
+  assert.equal(ownerHome.headers.get("location"), "/setup");
+  assert.equal((await call("/api/library", { headers: access })).status, 403);
+  const setupPage = await call("/setup", { headers: access });
+  assert.equal(setupPage.status, 200);
+  assert.equal(setupPage.headers.get("referrer-policy"), "same-origin");
+  assert.ok(!(await setupPage.text()).includes(code));
+
+  const setup = (value, origin = base) => call("/setup", {
+    method: "POST", headers: { ...access, origin }, body: new URLSearchParams({ code: value }),
+  });
+  assert.equal((await setup(code, "https://other.example.test")).status, 403);
+  assert.equal((await setup("誤ったコード")).status, 403);
+  const concurrent = await Promise.all([setup(code), setup(code)]);
+  assert.deepEqual(concurrent.map(({ status }) => status).sort(), [303, 404]);
+  assert.equal((await call("/setup", { headers: access })).status, 404);
+  const home = await call("/", { headers: access });
+  assert.equal(home.status, 200);
+  assert.equal(home.headers.get("referrer-policy"), "same-origin");
+  assert.match(await home.text(), /data-require-token="false" data-access-auth="true"/);
+
+  const search = { method: "POST", body: JSON.stringify({ query: "架空の検索語", mode: "text" }) };
+  const oauth = { ...access, authorization: "Bearer oauth:test-only" };
+  assert.equal((await call("/api/search", { ...search, headers: { ...access, origin: "https://other.example.test" } })).status, 403);
+  assert.equal((await call("/api/search", { ...search, headers: { ...access, origin: base } })).status, 200);
+  assert.deepEqual(await (await call("/api/search", { ...search, headers: oauth })).json(), { results: [] });
+  const mcp = { method: "POST", body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" }) };
+  assert.equal((await call("/mcp", { ...mcp, headers: auth })).status, 401);
+  assert.equal((await (await call("/mcp", { ...mcp, headers: oauth })).json()).result.serverInfo.name, "MitamaPokke");
+
+  const upload = await call("/api/files", {
+    method: "POST", headers: { ...oauth, "content-type": "text/plain" }, body: "署名付きの原本",
+  });
+  assert.equal(upload.status, 201);
+  const { id, downloadUrl } = await upload.json();
+  assert.equal(await (await worker.dispatchFetch(downloadUrl)).text(), "署名付きの原本");
+  assert.equal((await call(new URL(downloadUrl).pathname)).status, 403);
+
+  const db = await worker.getD1Database("DB");
+  const reset = (newCode) => db.prepare("UPDATE instance_setup SET reset_digest = ? WHERE singleton = 1")
+    .bind(createHash("sha256").update(newCode).digest("hex")).run();
+  const firstResetCode = "c".repeat(64);
+  const latestCode = "d".repeat(64);
+  await reset(firstResetCode);
+  assert.equal((await call("/setup", { headers: access })).status, 200);
+  assert.equal((await setup(code)).status, 403);
+  assert.equal((await call("/api/library", { headers: access })).status, 403);
+  await reset(latestCode);
+  assert.equal((await setup(firstResetCode)).status, 403);
+  assert.equal((await setup("誤ったコード")).status, 403);
+  assert.equal((await setup(latestCode)).status, 303);
+  assert.equal((await call("/setup", { headers: access })).status, 404);
+  const library = await call("/api/library", { headers: access });
+  assert.deepEqual((await library.json()).items.map((item) => item.id), [id]);
+  assert.equal(await (await worker.dispatchFetch(downloadUrl)).text(), "署名付きの原本");
+});
+
+test("初期設定でWebログイン方法を選べ、外部OAuthとリセットの境界を維持する", async (t) => {
+  const email = "owner@example.test";
+  const code = "b".repeat(64);
+  const worker = new Miniflare(convertV4MiniflareOptions({
+    ...workerOptions,
+    bindings: {
+      ...workerOptions.bindings, AUTH_MODE: "cloudflare-access", OWNER_LOGIN_CHOICES: "1",
+      ACCESS_OWNER_EMAIL: email, INITIAL_SETUP_CODE: code, WEB_AUTH_SECRET: "a".repeat(64),
+      WEB_OAUTH_PROVIDERS: "google,google-workspace,github,microsoft,facebook,linkedin,okta,onelogin,apple,yandex",
+      MCP_OAUTH_IDPS: JSON.stringify({ cloudflare: "cloudflare-idp", google: "google-idp" }),
+    },
+    modules: [
+      { type: "ESModule", path: "./owner-login-test-worker.js", contents: `
+        import worker from "./src/index.js";
+        export default {
+          fetch(request, env, ctx) {
+            const email = request.headers.get("x-test-access-identity");
+            const user_uuid = request.headers.get("x-test-access-user-id");
+            const idp = { id: request.headers.get("x-test-access-idp") };
+            const service_token_status = request.headers.has("x-test-access-service-token");
+            const access = email ? { async getIdentity() { return { email, user_uuid, idp, service_token_status }; } } : undefined;
+            return worker.fetch(request, env, { access, waitUntil: ctx.waitUntil.bind(ctx) });
+          },
+        };
+      ` },
+      ...workerOptions.modules,
+    ],
+  }));
+  t.after(() => worker.dispose());
+  await migrate(worker);
+
+  const identity = { "x-test-access-identity": email, "x-test-access-idp": "cloudflare-idp" };
+  const linkedIdentity = {
+    "x-test-access-identity": "linked@example.test", "x-test-access-user-id": "linked-user", "x-test-access-idp": "google-idp",
+  };
+  const otherIdentity = { ...linkedIdentity, "x-test-access-user-id": "other-user" };
+  const call = (path, options) => worker.dispatchFetch(base + path, { redirect: "manual", ...options });
+  const post = (path, fields, headers = {}) => call(path, {
+    method: "POST", body: new URLSearchParams(fields), headers: { origin: base, ...headers },
+  });
+  const cookie = (response, name) => response.headers.getSetCookie().find((value) => value.startsWith(name + "="))?.split(";")[0];
+  const setupCookie = "__Host-mitamapokke-setup";
+  const sessionCookie = "__Host-mitamapokke-session";
+  const loginIntentCookie = "__Host-mitamapokke-login";
+  assert.equal((await call("/")).headers.get("location"), "/setup");
+  assert.equal((await post("/setup", { code })).status, 404);
+  assert.equal((await post("/setup", { code: "wrong" }, identity)).status, 403);
+  const unlocked = await post("/setup", { code }, identity);
+  assert.equal(unlocked.status, 303);
+  const setup = { ...identity, cookie: cookie(unlocked, setupCookie) };
+  const choice = await call("/setup", { headers: setup });
+  const choices = await choice.text();
+  assert.match(choices, /Cloudflareアカウントでログイン（OAuth）/);
+  assert.match(choices, /IDとパスワードを登録/);
+  for (const name of ["Google", "Google Workspace", "GitHub", "Microsoft Entra ID", "Facebook", "LinkedIn", "Okta", "OneLogin"]) {
+    assert.ok(choices.includes(name + "でログイン"), name);
+  }
+  assert.doesNotMatch(choices, /Appleでログイン|Yandexでログイン/);
+  assert.match(choices, /href="\/ui.css"/);
+  assert.match(choices, /class="panel login-panel"/);
+  assert.equal((await call("/ui.css")).status, 200);
+  assert.equal((await call("/app-icons/icon-192.png")).status, 200);
+  for (const key of ["cloudflare", "google", "google-workspace", "github", "microsoft", "facebook", "linkedin", "okta", "onelogin"]) {
+    assert.ok(choices.includes(`src="/oauth-icons/${key}" alt=""`), key);
+    const icon = await call("/oauth-icons/" + key);
+    assert.equal(icon.status, 200, key);
+    assert.equal(icon.headers.get("content-type"), key === "microsoft" ? "image/png" : "image/svg+xml");
+  }
+  assert.equal((await post("/setup", { method: "apple" }, setup)).status, 400);
+  assert.equal((await call("/auth/google", { headers: { ...linkedIdentity, cookie: setup.cookie } })).headers.get("location"), "/setup");
+  assert.ok(!choices.includes(code));
+  const salt = /data-salt="([a-f0-9]{32})"/.exec(choices)[1];
+  const verifier = pbkdf2Sync("test-password-long-enough", Buffer.from(salt, "hex"), 600000, 32, "sha256").toString("hex");
+  const credentials = { login_id: "local-owner", verifier };
+  const register = await post("/setup", { method: "password", ...credentials }, setup);
+  assert.equal(register.status, 303);
+  const browser = { cookie: cookie(register, sessionCookie) };
+  assert.equal((await call("/setup", { headers: identity })).status, 404);
+  assert.equal((await call("/")).headers.get("location"), "/login");
+  assert.equal((await call("/auth/cloudflare", { headers: identity })).headers.get("location"), "/login");
+  const home = await call("/", { headers: browser });
+  assert.match(await home.text(), /data-web-api-prefix="\/web"/);
+  assert.equal((await call("/web/api/library")).status, 401);
+  assert.equal((await call("/web/api/library", { headers: browser })).status, 200);
+  assert.equal((await call("/api/library", { headers: browser })).status, 401);
+  assert.equal((await call("/api/library", { headers: identity })).status, 200);
+  assert.equal((await post("/web/api/search", {}, { ...browser, origin: "https://other.example.test" })).status, 403);
+  const mcp = { method: "POST", body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" }) };
+  assert.equal((await call("/mcp", { ...mcp, headers: browser })).status, 401);
+  assert.equal((await (await call("/mcp", { ...mcp, headers: identity })).json()).result.serverInfo.name, "MitamaPokke");
+  assert.equal((await post("/login", { ...credentials, verifier: "0".repeat(64) })).status, 401);
+  const login = await post("/login", credentials);
+  assert.equal(login.status, 303);
+  assert.ok(cookie(login, sessionCookie));
+
+  const db = await worker.getD1Database("DB");
+  const resetCode = "c".repeat(64);
+  await db.prepare("UPDATE instance_setup SET reset_digest = ? WHERE singleton = 1")
+    .bind(createHash("sha256").update(resetCode).digest("hex")).run();
+  assert.equal((await call("/web/api/library", { headers: browser })).status, 401);
+  assert.equal((await post("/setup", { method: "cloudflare" }, setup)).status, 403);
+  const reopen = await post("/setup", { code: resetCode }, identity);
+  const oauthSetup = { ...identity, cookie: cookie(reopen, setupCookie) };
+  assert.equal((await post("/setup", { method: "cloudflare" }, oauthSetup)).status, 303);
+  assert.equal((await call("/")).headers.get("location"), "/login");
+  assert.equal((await call("/auth/cloudflare", { headers: identity })).headers.get("location"), "/login");
+  const startLogin = await post("/login", {}, identity);
+  assert.equal(startLogin.headers.get("location"), "/login?oauth=1");
+  const oauth = await call("/auth/cloudflare", { headers: { ...identity, cookie: cookie(startLogin, loginIntentCookie) } });
+  assert.equal(oauth.status, 303);
+  assert.equal((await call("/web/api/library", { headers: { cookie: cookie(oauth, sessionCookie) } })).status, 200);
+  assert.equal((await call("/web/api/library", { headers: browser })).status, 401);
+
+  // 選んだIdPを通って戻るまで所有者は登録されない。
+  const googleCode = "d".repeat(64);
+  await db.prepare("UPDATE instance_setup SET reset_digest = ? WHERE singleton = 1")
+    .bind(createHash("sha256").update(googleCode).digest("hex")).run();
+  const googleStart = await post("/setup", { code: googleCode }, identity);
+  const googleChoice = await post("/setup", { method: "google" }, {
+    ...identity, cookie: cookie(googleStart, setupCookie),
+  });
+  assert.equal(googleChoice.headers.get("location"), "/setup?oauth=1");
+  assert.equal(await db.prepare("SELECT email FROM instance_owner").first(), null);
+  const pending = cookie(googleChoice, setupCookie);
+  const oauthRedirect = await call("/setup?oauth=1", { headers: { ...identity, cookie: pending } });
+  assert.equal(oauthRedirect.status, 200);
+  assert.match(oauthRedirect.headers.get("content-security-policy"), /form-action 'self'/);
+  assert.match(await oauthRedirect.text(), /window\.location\.replace\("\/auth\/google"\)/);
+  assert.equal((await call("/auth/google", { headers: { cookie: pending } })).status, 401);
+  assert.equal((await call("/auth/microsoft", { headers: { ...linkedIdentity, cookie: pending } })).headers.get("location"), "/setup");
+  assert.equal((await post("/auth/google", {}, { ...linkedIdentity, cookie: pending })).status, 403);
+  const confirmation = await call("/auth/google", { headers: { ...linkedIdentity, cookie: pending } });
+  assert.equal(confirmation.status, 200);
+  assert.match(await confirmation.text(), /linked@example\.test/);
+  const confirmed = { ...linkedIdentity, cookie: cookie(confirmation, setupCookie) };
+  assert.equal((await post("/auth/google", {}, { ...confirmed, ...otherIdentity })).status, 403);
+  assert.equal((await post("/auth/google", {}, { ...confirmed, origin: "https://other.example.test" })).status, 403);
+  assert.equal(await db.prepare("SELECT email FROM instance_owner").first(), null);
+  assert.equal((await call("/mcp", { ...mcp, headers: linkedIdentity })).status, 403);
+  const googleFinish = await post("/auth/google", {}, confirmed);
+  assert.equal(googleFinish.headers.get("location"), "/");
+  assert.equal(await db.prepare("SELECT oauth_provider FROM instance_owner").first("oauth_provider"), "google");
+  assert.equal(await db.prepare("SELECT email FROM instance_owner").first("email"), email);
+  assert.equal(await db.prepare("SELECT oauth_subject FROM instance_owner").first("oauth_subject"), "linked-user");
+  assert.equal((await call("/")).headers.get("location"), "/login");
+  assert.match(await (await call("/login")).text(), /Googleでログイン/);
+  assert.equal((await call("/auth/cloudflare", { headers: identity })).status, 403);
+  assert.equal((await call("/auth/google", { headers: otherIdentity })).status, 403);
+  assert.equal((await call("/auth/google", { headers: linkedIdentity })).headers.get("location"), "/login");
+  const googleLogin = await post("/login", {});
+  const intent = cookie(googleLogin, loginIntentCookie);
+  const googleNavigation = await call("/login?oauth=1", { headers: { cookie: intent } });
+  assert.match(await googleNavigation.text(), /href="\/auth\/google"/);
+  const googleSignedIn = await call("/auth/google", { headers: { ...linkedIdentity, cookie: intent } });
+  assert.equal(googleSignedIn.headers.get("location"), "/");
+  const googleBrowser = { cookie: cookie(googleSignedIn, sessionCookie) };
+  assert.equal((await post("/logout", {}, { ...googleBrowser, origin: "https://other.example.test" })).status, 403);
+  const logout = await post("/logout", {}, googleBrowser);
+  assert.equal(logout.status, 204);
+  assert.equal(cookie(logout, sessionCookie), sessionCookie + "=");
+  assert.equal(cookie(logout, loginIntentCookie), loginIntentCookie + "=");
+  assert.equal((await call("/web/api/library", { headers: { cookie: cookie(logout, sessionCookie) } })).status, 401);
+  assert.equal((await call("/auth/google", { headers: linkedIdentity })).headers.get("location"), "/login");
+  assert.equal((await (await call("/mcp", { ...mcp, headers: linkedIdentity })).json()).result.serverInfo.name, "MitamaPokke");
+  assert.equal((await call("/mcp", { ...mcp, headers: { ...linkedIdentity, "x-test-access-idp": "other-google-idp" } })).status, 403);
+  assert.equal((await call("/mcp", { ...mcp, headers: otherIdentity })).status, 403);
+  assert.equal((await call("/mcp", { ...mcp, headers: identity })).status, 403);
+  assert.equal((await call("/mcp", { ...mcp, headers: { ...linkedIdentity, "x-test-access-service-token": "1" } })).status, 401);
+  assert.equal((await call("/mcp", { ...mcp, headers: { ...linkedIdentity, origin: "https://other.example.test" } })).status, 403);
+  assert.equal((await call("/api/library", { headers: linkedIdentity })).status, 403);
+  assert.equal((await call("/api/library", { headers: identity })).status, 200);
+
+  // 各方式を個別に選択し、次回も同じIdPの経路を使う。
+  for (const [index, key] of ["google-workspace", "github", "microsoft", "facebook", "linkedin", "okta", "onelogin"].entries()) {
+    const nextCode = (224 + index).toString(16).repeat(32);
+    await db.prepare("UPDATE instance_setup SET reset_digest = ? WHERE singleton = 1")
+      .bind(createHash("sha256").update(nextCode).digest("hex")).run();
+    const start = await post("/setup", { code: nextCode }, identity);
+    const select = await post("/setup", { method: key }, {
+      ...identity, cookie: cookie(start, setupCookie),
+    });
+    const route = "/auth/" + key;
+    assert.equal(select.headers.get("location"), "/setup?oauth=1");
+    const navigation = await call("/setup?oauth=1", { headers: { ...identity, cookie: cookie(select, setupCookie) } });
+    assert.ok((await navigation.text()).includes(`href="${route}"`));
+    const verify = await call(route, { headers: { ...linkedIdentity, cookie: cookie(select, setupCookie) } });
+    const finish = await post(route, {}, { ...linkedIdentity, cookie: cookie(verify, setupCookie) });
+    assert.equal(finish.headers.get("location"), "/");
+    assert.equal(await db.prepare("SELECT oauth_provider FROM instance_owner").first("oauth_provider"), key);
+    assert.equal((await call("/")).headers.get("location"), "/login");
+    assert.match(await (await call("/login")).text(), new RegExp(`value="${key}"`));
+  }
+});
+
 test("MarkdownとHTMLの原本を保持し、画像の意味検索から両方のメモへ戻れる", async (t) => {
+  let failImageText = true;
   const worker = new Miniflare(convertV4MiniflareOptions({
     ...workerOptions,
     bindings: {
       ...workerOptions.bindings, WORKERS_AI_ACCOUNT_ID: "1".repeat(32), WORKERS_AI_API_TOKEN: "local-test-token",
     },
     async outboundService(request) {
+      if (new URL(request.url).pathname.endsWith("/ai/v1/chat/completions")) {
+        if (failImageText) return Response.json({ success: false }, { status: 503 });
+        return Response.json({ choices: [{ message: { content: "青い自動車。看板には入口と書かれている。" } }] });
+      }
       const { input, messages } = await request.json();
       const data = (input ?? messages).map((value, index) => {
         const embedding = Array(256).fill(0);
@@ -217,6 +510,16 @@ test("MarkdownとHTMLの原本を保持し、画像の意味検索から両方�
   const search = async (query, mode) => (await worker.dispatchFetch(base + "/api/search", {
     method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify({ query, mode }),
   })).json();
+  const indexUrl = base + "/api/files/" + notes[0].attachmentId + "/index";
+  let imageStatus;
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    imageStatus = await (await worker.dispatchFetch(indexUrl, { headers: auth })).json();
+    if (imageStatus.searchStatus === "failed") break;
+    await delay(20);
+  }
+  assert.equal(imageStatus.searchStatus, "failed");
+  failImageText = false;
+  assert.equal((await worker.dispatchFetch(indexUrl, { method: "POST", headers: auth })).status, 202);
   let matches;
   for (let attempt = 0; attempt < 100; attempt += 1) {
     ({ results: matches } = await search("架空の画像検索", "semantic"));
@@ -224,7 +527,11 @@ test("MarkdownとHTMLの原本を保持し、画像の意味検索から両方�
     await delay(20);
   }
   assert.deepEqual(matches.map(({ id }) => id), [notes[0].attachmentId]);
+  assert.equal((await (await worker.dispatchFetch(indexUrl, { headers: auth })).json()).searchStatus, "ready");
   assert.deepEqual(matches[0].parentNotes.map(({ id }) => id).sort(), notes.map(({ id }) => id).sort());
+  assert.equal((await search("自動車", "text")).results[0].id, notes[0].attachmentId);
+  assert.equal((await search("入口", "text")).results[0].id, notes[0].attachmentId);
+  assert.equal((await search("photo.png", "text")).results[0].id, notes[0].attachmentId);
   assert.equal((await search("追加の説明", "text")).results[0].id, notes[1].id);
   assert.deepEqual((await search("検索対象外の文字", "text")).results, []);
 
@@ -384,6 +691,11 @@ test("新規・既存メモに画像とPDFを添付し、同名の原本と本�
   assert.equal(final.attachments.some((file) => file.path === renamed.path), false);
   assert.equal(final.attachments.find((file) => file.path === "別名.pdf").id, renamed.id);
   assert.equal(await (await worker.dispatchFetch(renamed.downloadUrl)).text(), replacement);
+  const search = async (query) => (await (await worker.dispatchFetch(base + "/api/search", {
+    method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify({ query, mode: "text" }),
+  })).json()).results;
+  assert.deepEqual(await search(renamed.path), []);
+  assert.deepEqual((await search("別名.pdf")).map(({ id }) => id), [renamed.id]);
 });
 
 test("ZIPなどの任意の原本を分割登録し、メモとは確定時に関連付ける", async (t) => {
@@ -559,7 +871,7 @@ test("HTTPとMCPのテキストを同じ検索で取得し、分割境界でも�
   });
   assert.equal(upload.status, 201);
   const source = await upload.json();
-  assert.equal(source.indexStatus, "pending");
+  assert.ok(["pending", "processing", "indexed"].includes(source.indexStatus), source.indexStatus);
   assert.equal(source.mimeType, "text/plain");
   await waitForIndex(source.id, "indexed");
 
@@ -612,7 +924,7 @@ test("索引導入前に登録した原本を再登録せずに索引化でき�
   });
   const endpoint = base + "/api/files/" + id + "/index";
   const status = await runtime.dispatchFetch(endpoint, { headers: auth });
-  assert.deepEqual(await status.json(), { id, indexStatus: "not_indexed" });
+  assert.deepEqual(await status.json(), { id, indexStatus: "not_indexed", searchStatus: "not_indexed" });
 
   const retry = await runtime.dispatchFetch(endpoint, { method: "POST", headers: auth });
   assert.equal(retry.status, 202);
@@ -718,6 +1030,9 @@ test("Workers AIのテキスト埋め込みで言い換えを検索し、部分�
     async outboundService(request) {
       const url = new URL(request.url);
       assert.equal(url.origin, "https://api.cloudflare.com");
+      if (url.pathname.endsWith("/ai/v1/chat/completions")) {
+        return Response.json({ choices: [{ message: { content: "白い四角形。" } }] });
+      }
       assert.equal(url.pathname, "/client/v4/accounts/" + account + "/ai/run/@cf/google/embeddinggemma-2");
       assert.equal(request.headers.get("authorization"), "Bearer local-test-token");
       const { input, messages, dimensions } = await request.json();
@@ -809,6 +1124,74 @@ test("Workers AIのテキスト埋め込みで言い換えを検索し、部分�
   } finally {
     await worker.dispose();
   }
+});
+
+test("Vectorizeは既存のベクトルを再利用し、同期の再試行・編集・ゴミ箱を反映する", async (t) => {
+  const worker = new Miniflare(convertV4MiniflareOptions(workerOptions));
+  t.after(() => worker.dispose());
+  await migrate(worker);
+  const db = await worker.getD1Database("DB");
+  const originalId = "a".repeat(32);
+  const embedding = Array(256).fill(0);
+  embedding[0] = 1;
+  await db.batch([
+    db.prepare("INSERT INTO library_items (id, file_name, mime_type, size, uploaded_at) VALUES (?, '資料.txt', 'text/plain', 1, 0)")
+      .bind(originalId),
+    db.prepare("INSERT INTO semantic_index (original_id, state, updated_at) VALUES (?, 'indexed', 0)")
+      .bind(originalId),
+    db.prepare("INSERT INTO semantic_passages (original_id, position, excerpt, embedding) VALUES (?, 0, '編集前', ?)")
+      .bind(originalId, JSON.stringify(embedding)),
+  ]);
+
+  // リモートで書き込みを受理した直後に、応答が失われるケースを再現する。
+  const vectors = new Map();
+  let loseResponse = true;
+  const env = {
+    DB: db,
+    VECTORIZE_READS: "0",
+    VECTORIZE: {
+      async upsert(items) {
+        for (const item of items) vectors.set(item.id, item);
+        if (loseResponse) throw new Error("テスト用の通信切断");
+      },
+      async deleteByIds(ids) {
+        for (const id of ids) vectors.delete(id);
+      },
+      async query(_vector, { namespace }) {
+        const matches = [...vectors.values()].filter((item) => item.namespace === namespace)
+          .map(({ id, metadata }) => ({ id, metadata, score: 1 }));
+        return { matches };
+      },
+    },
+  };
+  assert.equal(vectorSearchEnabled(env), false);
+  await assert.rejects(syncVectorIndex(env), /テスト用の通信切断/);
+  const [oldVectorId] = vectors.keys();
+  assert.deepEqual(vectors.get(oldVectorId).values, embedding);
+  assert.equal((await db.prepare("SELECT vector_synced FROM semantic_passages").first()).vector_synced, 0);
+
+  loseResponse = false;
+  await syncVectorIndex(env);
+  assert.deepEqual([...vectors.keys()], [oldVectorId]);
+  assert.equal((await db.prepare("SELECT vector_synced FROM semantic_passages").first()).vector_synced, 1);
+  env.VECTORIZE_READS = "1";
+  assert.equal(vectorSearchEnabled(env), true);
+  const search = () => findVectorOriginals(env, embedding, { text: 0.68, image: 0.64, speech: 0.72, scene: 0.66 }, 10);
+  assert.deepEqual(await search(), [{ id: originalId, excerpt: "編集前", score: 1 }]);
+
+  await db.prepare("UPDATE semantic_passages SET excerpt = '編集後', vector_id = NULL, vector_synced = 0 WHERE original_id = ?")
+    .bind(originalId).run();
+  assert.equal(vectors.has(oldVectorId), true);
+  assert.deepEqual(await search(), []);
+  await syncVectorIndex(env);
+  assert.equal(vectors.has(oldVectorId), false);
+  assert.equal(vectors.size, 1);
+  assert.deepEqual(await search(), [{ id: originalId, excerpt: "編集後", score: 1 }]);
+
+  await db.prepare("UPDATE library_items SET trashed_at = 1 WHERE id = ?").bind(originalId).run();
+  assert.deepEqual(await search(), []);
+  await db.prepare("UPDATE library_items SET trashed_at = NULL WHERE id = ?").bind(originalId).run();
+  assert.deepEqual(await search(), [{ id: originalId, excerpt: "編集後", score: 1 }]);
 });
 
 test("動画の発言と映像を別々に検索し、該当区間と原本を返す", async () => {
@@ -1213,6 +1596,53 @@ async function detectionZip(files) {
   }
   return archive.close();
 }
+
+test("100 MBを超えるZIPを分割送信して取り込み、中断した送信は履歴に残す", async (t) => {
+  const worker = new Miniflare(convertV4MiniflareOptions(workerOptions));
+  t.after(() => worker.dispose());
+  await migrate(worker);
+  const json = { ...auth, "content-type": "application/json" };
+  const api = (path, options = {}) => worker.dispatchFetch(base + path, { headers: auth, ...options });
+  const begin = (size) => api("/api/imports/uploads", {
+    method: "POST", headers: json, body: JSON.stringify({ size, fileName: "takeout.zip" }),
+  });
+  assert.equal((await begin(256 * 1024 ** 2 + 1)).status, 413);
+  const abandoned = await (await begin(1024)).json();
+  const abandonedPath = "/api/imports/" + abandoned.id;
+  assert.equal((await api(abandonedPath + "/upload", { method: "DELETE" })).status, 204);
+  assert.match((await (await api(abandonedPath)).json()).error, /受信できません/);
+
+  const archive = new ZipWriter(new Uint8ArrayWriter(), { useWebWorkers: false, level: 0 });
+  await archive.add("Takeout/Keep/note.json", new TextReader(JSON.stringify({
+    title: "分割受信の確認", textContent: "ノート一件", createdTimestampUsec: 1, userEditedTimestampUsec: 2,
+  })));
+  await archive.add("ignored.bin", new Uint8ArrayReader(new Uint8Array(107_348_659)));
+  const bytes = await archive.close();
+  assert.ok(bytes.byteLength > 100_000_000);
+  const started = await begin(bytes.byteLength);
+  assert.equal(started.status, 201);
+  const { id, partSize } = await started.json();
+  const path = "/api/imports/" + id;
+  assert.equal((await (await api(path)).json()).state, "uploading");
+  const parts = [];
+  for (let offset = 0; offset < bytes.byteLength; offset += partSize) {
+    const part = await api(path + "/upload/" + (parts.length + 1),
+      { method: "PUT", body: bytes.subarray(offset, offset + partSize) });
+    assert.equal(part.status, 200);
+    parts.push(await part.json());
+  }
+  const finish = () => api(path + "/upload", { method: "POST", headers: json, body: JSON.stringify({ parts }) });
+  assert.equal((await (await finish()).json()).state, "queued");
+  assert.equal((await (await finish()).json()).state, "queued");
+  const bucket = await worker.getR2Bucket("ORIGINALS");
+  const original = await bucket.head(`note-imports/${id}/original`);
+  assert.equal(original.size, bytes.byteLength);
+  assert.equal(original.httpMetadata.contentType, "application/zip");
+  await api("/api/library/sync", { method: "POST" });
+  assert.deepEqual((await (await api("/api/library")).json()).items, []);
+  const outcome = await runNoteExport(id, worker);
+  assert.deepEqual([outcome.state, outcome.source, outcome.imported], ["complete", "google-keep", 1], JSON.stringify(outcome));
+});
 
 test("ZIPの中身で4形式を判定し、同じ履歴から取り込む", async () => {
   const documentToken = "local-document-test-token-".padEnd(32, "0");

@@ -22,6 +22,16 @@ await build({
   define: { "process.env.NODE_ENV": '"production"' },
 });
 
+// Androidの共有データを受け取るサービスワーカーを同梱する。
+await build({
+  entryPoints: ["src/web/share-worker.js"],
+  outfile: directory + "/share-worker.js.txt",
+  bundle: true,
+  minify: true,
+  platform: "browser",
+  format: "iife",
+});
+
 // PDFの描画に必要なWorkerとフォントなどを同じオリジンから配信する。
 const pdfDirectory = dirname(require.resolve("pdfjs-dist/package.json"));
 const pdfAssets = await Promise.all([

@@ -5,7 +5,8 @@
   "compatibility_date": "2026-12-22",
   "build": { "command": "npm run build:web", "watch_dir": "src/web" },
   "rules": [
-    { "type": "Text", "globs": ["**/*.html", "**/web/*.txt"], "fallthrough": true }
+    { "type": "Data", "globs": ["**/app-icons/*.png", "**/oauth-icons/*.png"], "fallthrough": true },
+    { "type": "Text", "globs": ["**/*.html", "**/web/*.txt", "**/oauth-icons/*.svg"], "fallthrough": true }
   ],
   "d1_databases": [
     {
@@ -16,5 +17,36 @@
   ],
   "r2_buckets": [
     { "binding": "ORIGINALS", "bucket_name": "mitamapokke-originals" }
-  ]
+  ],
+  "queues": {
+    "producers": [{ "binding": "IMPORT_QUEUE", "queue": "mitamapokke-imports" }],
+    "consumers": [{ "queue": "mitamapokke-imports", "max_batch_size": 1, "max_batch_timeout": 1, "max_retries": 12, "retry_delay": 60 }]
+  },
+  "env": {
+    "production": {
+      "name": "mitamapokke",
+      "account_id": "4ec0ed5e2c19e37b2656bf3a7a9e6f5d",
+      "workers_dev": true,
+      "preview_urls": false,
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "mitamapokke-production",
+          "database_id": "8de73de2-a0f1-49a4-9a88-5ab16677a8b7"
+        }
+      ],
+      "r2_buckets": [
+        { "binding": "ORIGINALS", "bucket_name": "mitamapokke-originals-production" }
+      ],
+      "vectorize": [
+        { "binding": "VECTORIZE", "index_name": "mitamapokke-semantic" }
+      ],
+      "queues": {
+        "producers": [{ "binding": "IMPORT_QUEUE", "queue": "mitamapokke-imports" }],
+        "consumers": [{ "queue": "mitamapokke-imports", "max_batch_size": 1, "max_batch_timeout": 1, "max_retries": 12, "retry_delay": 60 }]
+      },
+      "triggers": { "crons": ["* * * * *"] },
+      "vars": { "AUTH_MODE": "cloudflare-access", "VECTORIZE_READS": "1" }
+    }
+  }
 }

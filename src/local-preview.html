@@ -3,11 +3,15 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="MitamaPokke">
   <title>資料の登録と検索 | MitamaPokke</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/app-icons/icon-192.png">
   <link rel="stylesheet" href="/ui.css">
-  <script nonce="LOCAL_SCRIPT_NONCE" type="module" src="/ui.js"></script>
+  <script nonce="LOCAL_SCRIPT_NONCE" type="module" src="WEB_UI_SCRIPT_URL"></script>
 </head>
-<body data-semantic="LOCAL_SEMANTIC_ENABLED" data-require-token="WEB_UI_REQUIRE_TOKEN" data-upload-limit="WEB_UI_UPLOAD_LIMIT">
+<body data-semantic="LOCAL_SEMANTIC_ENABLED" data-require-token="WEB_UI_REQUIRE_TOKEN" data-access-auth="WEB_UI_ACCESS_AUTH" data-web-api-prefix="WEB_UI_API_PREFIX" data-upload-limit="WEB_UI_UPLOAD_LIMIT">
   <div id="web-root"><main id="app"WEB_UI_CONTENT_VISIBILITY></main></div>
 </body>
 </html>

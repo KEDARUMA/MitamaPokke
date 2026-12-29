@@ -1,5 +1,7 @@
-import { attachmentMedia } from "../attachment-types.js";
+import { attachmentDocumentFormat, attachmentMedia } from "../attachment-types.js";
+import { createAttachmentDocument } from "./attachment-document.js";
 import { setupAttachmentPlayback } from "./attachment-playback.js";
+import { setupAttachmentImageView } from "./attachment-image-view.js";
 
 // 添付の表示順を保ったまま、現在のファイルだけをプレビューする。
 export function setupAttachmentPreview({ request, localOriginalUrl, placeholder }) {
@@ -11,7 +13,7 @@ export function setupAttachmentPreview({ request, localOriginalUrl, placeholder 
   const close = document.getElementById("attachment-preview-close");
   const external = document.getElementById("attachment-preview-external");
   const download = document.getElementById("attachment-preview-download");
-  const attachPlayback = setupAttachmentPlayback(dialog);
+  const { showNavigation, attachMedia } = setupAttachmentPlayback(dialog);
   let entries = [];
   let index = 0;
   let trigger;
@@ -29,6 +31,7 @@ export function setupAttachmentPreview({ request, localOriginalUrl, placeholder 
     const { file, saved, thumbnail } = entries[index];
     const name = saved ? file.fileName : file.name;
     const { kind, mimeType } = attachmentMedia(name, saved ? file.mimeType : file.type);
+    const format = attachmentDocumentFormat(name);
     const controller = new AbortController();
     const { signal } = controller;
     let blobUrl;
@@ -53,8 +56,10 @@ export function setupAttachmentPreview({ request, localOriginalUrl, placeholder 
     external.hidden = true;
     external.removeAttribute("href");
     external.onclick = null;
-    download.hidden = !saved;
-    const fallback = placeholder(name);
+    download.hidden = !saved && !format;
+    download.onclick = null;
+    download.removeAttribute("href");
+    const fallback = placeholder(name, kind);
     stage.replaceChildren(fallback);
 
     // PDFの1ページ目ができている場合はサムネイルの描画結果を再利用する。
@@ -80,11 +85,21 @@ export function setupAttachmentPreview({ request, localOriginalUrl, placeholder 
       stage.replaceChildren(fallback);
     };
 
-    // 表示面を明示的に操作したときだけPDFを新しいタブで開く。
+    // 本文は原本を文字列として読み、PDFは操作時だけ新しいタブで開く。
     const prepare = async () => {
       const original = !saved ? null
         : Date.parse(file.expiresAt) > Date.now() + 60_000 ? file : await originalLink(file, signal);
-      if (signal.aborted || !kind) return;
+      if (signal.aborted) return;
+      if (format) {
+        const content = saved ? await fetch(localOriginalUrl(original.downloadUrl), { signal, mode: "same-origin" }) : file;
+        if (saved && !content.ok) return fallbackOnError();
+        const body = await content.text();
+        if (signal.aborted) return;
+        const documentView = createAttachmentDocument(name, body, format);
+        stage.replaceChildren(documentView);
+        return;
+      }
+      if (!kind) return;
       let source;
       if (saved) {
         const url = new URL(localOriginalUrl(original.downloadUrl), location.origin);
@@ -131,22 +146,29 @@ export function setupAttachmentPreview({ request, localOriginalUrl, placeholder 
       media.src = source;
       if (kind === "audio") stage.append(media);
       else stage.replaceChildren(media);
-      if (kind === "audio" || kind === "video") attachPlayback(media, kind, signal);
+      if (kind === "image") setupAttachmentImageView(stage, media, signal);
+      else attachMedia(media, kind, signal);
     };
-    download.onclick = async (event) => {
-      if (Date.parse(file.expiresAt) > Date.now()) return;
-      event.preventDefault();
-      try {
-        const original = await originalLink(file, signal);
-        if (!signal.aborted) location.assign(localOriginalUrl(original.downloadUrl));
-      } catch {
-        if (!signal.aborted) download.title = "原本を取得できませんでした";
-      }
-    };
-    if (saved) {
-      download.href = localOriginalUrl(file.downloadUrl);
+    // 保存前の文書も、表示用に整形する前のファイルをダウンロードできるようにする。
+    if (!download.hidden) {
       download.download = name;
       download.title = "原本をダウンロード";
+      if (saved) {
+        download.href = localOriginalUrl(file.downloadUrl);
+        download.onclick = async (event) => {
+          if (Date.parse(file.expiresAt) > Date.now()) return;
+          event.preventDefault();
+          try {
+            const original = await originalLink(file, signal);
+            if (!signal.aborted) location.assign(localOriginalUrl(original.downloadUrl));
+          } catch {
+            if (!signal.aborted) download.title = "原本を取得できませんでした";
+          }
+        };
+      } else {
+        blobUrl = URL.createObjectURL(file);
+        download.href = blobUrl;
+      }
     }
     void prepare().catch(fallbackOnError);
   }
@@ -167,7 +189,7 @@ export function setupAttachmentPreview({ request, localOriginalUrl, placeholder 
   });
   dialog.addEventListener("keydown", (event) => {
     if (!["ArrowLeft", "ArrowRight"].includes(event.key)
-        || event.target.closest(".attachment-playback, .attachment-playback-bar, .attachment-playback-speed-control")
+        || event.target.closest(".attachment-playback, .attachment-playback-bar, .attachment-playback-speed-control, .attachment-preview-document")
         || event.target.matches("audio, video")) return;
     event.preventDefault();
     move(event.key === "ArrowLeft" ? -1 : 1);
@@ -192,8 +214,10 @@ export function setupAttachmentPreview({ request, localOriginalUrl, placeholder 
       entries = items;
       index = found;
       trigger = origin;
+      if (dialog.open) dialog.close();
       show();
-      if (!dialog.open) dialog.showModal();
+      dialog.showModal();
+      showNavigation();
       close.focus();
     },
   };

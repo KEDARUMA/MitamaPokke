@@ -1,0 +1,19 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "mitamapokke",
+  "main": "src/index.js",
+  "account_id": "YOUR_CLOUDFLARE_ACCOUNT_ID",
+  "compatibility_date": "2026-12-22",
+  "workers_dev": true,
+  "preview_urls": false,
+  "build": { "command": "npm run build:web", "watch_dir": "src/web" },
+  "rules": [
+    { "type": "Data", "globs": ["**/app-icons/*.png", "**/oauth-icons/*.png"], "fallthrough": true },
+    { "type": "Text", "globs": ["**/*.html", "**/web/*.txt", "**/oauth-icons/*.svg"], "fallthrough": true }
+  ],
+  "d1_databases": [{ "binding": "DB", "database_name": "mitamapokke", "database_id": "YOUR_D1_DATABASE_ID" }],
+  "r2_buckets": [{ "binding": "ORIGINALS", "bucket_name": "mitamapokke-originals" }],
+  "vectorize": [{ "binding": "VECTORIZE", "index_name": "mitamapokke-semantic" }],
+  "triggers": { "crons": ["* * * * *"] },
+  "vars": { "AUTH_MODE": "cloudflare-access", "VECTORIZE_READS": "1" }
+}

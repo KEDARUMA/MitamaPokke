@@ -3,6 +3,7 @@ export function setupAttachmentPlayback(dialog) {
   const controls = dialog.querySelector(".attachment-playback");
   const bar = dialog.querySelector(".attachment-playback-bar");
   const speedControl = dialog.querySelector(".attachment-playback-speed-control");
+  const frame = dialog.querySelector(".attachment-preview-frame");
   const stage = dialog.querySelector(".attachment-preview-stage");
   const view = dialog.querySelector(".attachment-preview-content");
   const play = controls.querySelector(".attachment-playback-toggle");
@@ -14,42 +15,53 @@ export function setupAttachmentPlayback(dialog) {
   const volume = bar.querySelector(".attachment-playback-volume");
   const speed = speedControl.querySelector("select");
   const fullscreen = bar.querySelector(".attachment-playback-fullscreen");
-  // 再生中、操作が途切れてからナビゲーションを隠すまでの時間。
+  // プレビューの操作とファイル名を隠すまでの時間。
   const idleDelay = 3000;
   let media;
   let hideTimer;
-  let hideAt = 0;
+  let pointerType;
 
-  // フォーカスやドラッグの終了通知に依存せず、最後の操作時刻で判定する。
+  // 文書本文のフォーカスは残し、消えるボタンからは表示面へ移す。
   function hideNavigationWhenIdle() {
-    clearTimeout(hideTimer);
-    if (!hideAt || !media || media.paused || media.ended) return;
-    const remaining = hideAt - performance.now();
-    if (remaining > 0) {
-      hideTimer = setTimeout(hideNavigationWhenIdle, remaining);
-      return;
+    if (!dialog.open) return;
+    const active = document.activeElement;
+    if (dialog.contains(active) && !active.closest(".attachment-preview-document")) {
+      stage.focus({ preventScroll: true });
     }
-    if (dialog.contains(document.activeElement)) stage.focus({ preventScroll: true });
     dialog.dataset.playbackNavigationHidden = "true";
   }
 
+  // 形式と再生状態にかかわらず、同じ間隔で表示を切り替える。
   function showNavigation() {
     clearTimeout(hideTimer);
-    hideAt = 0;
     delete dialog.dataset.playbackNavigationHidden;
-    if (!media || media.paused || media.ended) return;
-    hideAt = performance.now() + idleDelay;
     hideTimer = setTimeout(hideNavigationWhenIdle, idleDelay);
   }
 
-  dialog.addEventListener("pointermove", (event) => {
-    if (event.pointerType !== "touch") showNavigation();
+  // タップが生成する互換マウスイベントや、指の移動では表示を戻さない。
+  window.addEventListener("pointermove", (event) => {
+    if (dialog.open && event.pointerType === "mouse") showNavigation();
+  }, { capture: true, passive: true });
+  dialog.addEventListener("pointerdown", (event) => {
+    pointerType = event.pointerType;
   });
-  for (const event of ["pointerdown", "pointerup", "keydown", "input", "change"]) {
-    dialog.addEventListener(event, showNavigation);
-  }
-  document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) hideNavigationWhenIdle();
+  dialog.addEventListener("pointercancel", () => {
+    pointerType = undefined;
+  });
+  dialog.addEventListener("click", (event) => {
+    const input = event.pointerType || pointerType;
+    pointerType = undefined;
+    if (!event.detail) return;
+    const hidden = dialog.dataset.playbackNavigationHidden === "true";
+    showNavigation();
+    if (input === "touch" && hidden) return;
+    if (frame.contains(event.target) && !event.target.closest("button, a, select, input")) togglePlayback();
+  });
+  dialog.addEventListener("close", () => {
+    if (dialog.open) return;
+    clearTimeout(hideTimer);
+    delete dialog.dataset.playbackNavigationHidden;
+    pointerType = undefined;
   });
 
   // 時間は動画と音声で同じ形式にする。
@@ -77,7 +89,6 @@ export function setupAttachmentPlayback(dialog) {
     play.dataset.paused = String(paused);
     play.setAttribute("aria-label", name);
     play.title = name;
-    showNavigation();
   }
 
   function updateVolume() {
@@ -95,19 +106,13 @@ export function setupAttachmentPlayback(dialog) {
       if (element === media) updatePlayback();
     });
   }
+  // 再生ボタンとコンテンツ面で再生・一時停止を切り替える。
   function togglePlayback() {
     if (!media) return;
     if (media.paused || media.ended) start(media);
     else media.pause();
   }
   play.addEventListener("click", togglePlayback);
-  // 操作が隠れていても、コンテンツの中央を押せばその場で再生を切り替える。
-  stage.addEventListener("click", (event) => {
-    if (!media) return;
-    const { left, top, width, height } = stage.getBoundingClientRect();
-    if (Math.abs(event.clientX - left - width / 2) <= width / 4
-        && Math.abs(event.clientY - top - height / 2) <= height / 4) togglePlayback();
-  });
   seek.addEventListener("input", () => {
     if (media && !seek.disabled) media.currentTime = Number(seek.value);
   });
@@ -116,7 +121,6 @@ export function setupAttachmentPlayback(dialog) {
     button.addEventListener("click", () => {
       if (!media || button.disabled) return;
       media.currentTime = Math.max(0, Math.min(media.duration, media.currentTime + Number(button.dataset.skipSeconds)));
-      showNavigation();
     });
   }
   mute.addEventListener("click", () => {
@@ -139,7 +143,12 @@ export function setupAttachmentPlayback(dialog) {
     else media.webkitEnterFullscreen?.();
   });
 
-  return (element, kind, signal) => {
+  // 音声・動画の操作だけをファイルの読み替え時に付け外しする。
+  function attachMedia(element, kind, signal) {
+    signal.addEventListener("abort", () => {
+      controls.hidden = bar.hidden = speedControl.hidden = true;
+      media = null;
+    }, { once: true });
     media = element;
     controls.hidden = bar.hidden = speedControl.hidden = false;
     fullscreen.hidden = kind !== "video" || (!document.fullscreenEnabled && !media.webkitEnterFullscreen);
@@ -152,11 +161,8 @@ export function setupAttachmentPlayback(dialog) {
     updateTime();
     updatePlayback();
     updateVolume();
-    signal.addEventListener("abort", () => {
-      controls.hidden = bar.hidden = speedControl.hidden = true;
-      media = null;
-      showNavigation();
-    }, { once: true });
-    if (kind === "audio") start(element);
-  };
+    start(element);
+  }
+
+  return { showNavigation, attachMedia };
 }

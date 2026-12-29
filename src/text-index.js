@@ -140,23 +140,48 @@ export function validateSearchQuery(value) {
   return query;
 }
 
-// 同じ原本で複数の本文断片が一致しても一件だけ返す。
+// D1の本文・説明文・ファイル名・ラベルを同じ部分一致で検索する。
 export async function findIndexedText(env, query) {
   const { results } = await env.DB.prepare(`
-    WITH matches AS (
-      SELECT text.original_id, text.body, text.document_page AS page, state.updated_at,
-        instr(lower(text.body), lower(?)) AS hit,
-        row_number() OVER (PARTITION BY text.original_id ORDER BY text.position) AS rank
-      FROM original_text AS text
-      JOIN original_index AS state ON state.original_id = text.original_id
-      WHERE state.state = 'indexed' AND instr(lower(text.body), lower(?)) > 0
-        AND ${searchableOriginal("text.original_id")}
+    WITH needle AS (SELECT lower(?) AS value), indexed_content AS (
+      SELECT text.original_id AS id, text.body, state.updated_at, text.position, 0 AS priority,
+        CASE WHEN text.document_page IS NOT NULL THEN json_object('page', text.document_page) END AS location,
+        NULL AS start_seconds, NULL AS end_seconds
+      FROM original_text AS text JOIN original_index AS state ON state.original_id = text.original_id
+      WHERE state.state = 'indexed'
+      UNION ALL
+      SELECT passage.original_id, passage.search_text, state.updated_at, passage.position, 1,
+        passage.document_location, passage.start_seconds, passage.end_seconds
+      FROM semantic_passages AS passage JOIN semantic_index AS state ON state.original_id = passage.original_id
+      WHERE state.state = 'indexed' AND passage.search_text IS NOT NULL
+    ), metadata_content AS (
+      SELECT item.id, item.file_name, item.uploaded_at, 0, 2, NULL, NULL, NULL
+      FROM library_items AS item WHERE item.attachment_only = 0
+      UNION ALL
+      SELECT child.id, relation.path, child.uploaded_at, 0, 2, NULL, NULL, NULL
+      FROM note_attachments AS relation JOIN library_items AS child ON child.id = relation.attachment_id
+      JOIN library_items AS parent ON parent.id = relation.note_id WHERE parent.trashed_at IS NULL
+      UNION ALL
+      SELECT document.id, document.name, document.updatedAt, 0, 2, NULL, NULL, NULL FROM current_library_documents AS document
+      UNION ALL
+      SELECT document.id, label.value, document.updatedAt, 0, 3, NULL, NULL, NULL
+      FROM current_library_documents AS document, json_each(document.labels) AS label WHERE label.type = 'text'
+    ), content AS (
+      SELECT * FROM indexed_content UNION ALL SELECT * FROM metadata_content
+    ), matches AS (
+      SELECT content.*, instr(lower(content.body), needle.value) AS hit,
+        row_number() OVER (PARTITION BY content.id ORDER BY content.priority, content.position) AS rank
+      FROM content, needle
+      WHERE instr(lower(content.body), needle.value) > 0 AND ${searchableOriginal("content.id")}
     )
-    SELECT original_id AS id, substr(body, max(1, hit - 40), 200) AS excerpt, page
-    FROM matches
-    WHERE rank = 1
-    ORDER BY updated_at DESC, original_id ASC
-    LIMIT ?
-  `).bind(query, query, SEARCH_LIMIT).all();
-  return results.map(({ page, ...result }) => page ? { ...result, location: { page } } : result);
+    SELECT id, substr(body, max(1, hit - 40), 200) AS excerpt, location,
+      start_seconds AS startSeconds, end_seconds AS endSeconds
+    FROM matches WHERE rank = 1
+    ORDER BY updated_at DESC, id ASC LIMIT ?
+  `).bind(query, SEARCH_LIMIT).all();
+  return results.map(({ location, startSeconds, endSeconds, ...result }) => ({
+    ...result,
+    ...(location ? { location: JSON.parse(location) } : {}),
+    ...(startSeconds === null ? {} : { matchType: "speech", startSeconds, endSeconds }),
+  }));
 }

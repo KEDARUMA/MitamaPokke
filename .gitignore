@@ -2,6 +2,7 @@
 node_modules/
 dist/
 .wrangler/
+wrangler.self-hosted.jsonc
 .venv/
 /scripts/onenote-parser/target/
 .dev.vars*
