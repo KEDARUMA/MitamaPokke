@@ -22,6 +22,8 @@ npm run setup:cloudflare
 3. スクリプトがD1・R2・Vectorize・Workers AIを接続し、データが空の状態でWorkerをデプロイします。初回に `workers.dev` の名前を求められたら、ターミナルで入力します。Webの所有者限定ログインと、MCP・外部APIのManaged OAuthもここで設定します。
 4. 「ブラウザーで開きますか？」でEnterを押して公開URLを開き、同じメールアドレスでCloudflareにログインします。ターミナルに表示された使い切りコードを入力し、今後のWebログイン方法を選びます。Cloudflareアカウントを選ぶとそのまま資料一覧が開きます。専用のIDとパスワードを選ぶと、その場で登録でき、次回から同じ公開URLで使えます。
 
+iPhoneの共有メニューからURLや写真を登録する場合は、iCloudにログイン済みのMacで `npm run setup:cloudflare -- --iphone-share` を使います。自分の公開URLと認証情報が入ったショートカットが生成されます。 [iPhone共有の設定と使い方](docs/mobile-sharing.md#cloudflare-accessを使う公開版)
+
 このスクリプトで公開した既存環境は、同じフォルダーで再実行するとD1のデータを保持したまま新しいWebログインに対応します。登録済みの所有者はCloudflareログインを継続します。方式を選び直す場合は、[初期設定のリセット](#初期設定をやり直す)を使います。MCPと外部APIはManaged OAuthで利用できます。
 
 WebのOAuthログインには、Cloudflare、Google、Google Workspace、GitHub、Microsoft Entra ID、Facebook、LinkedIn、Okta、OneLoginが使えます。Cloudflare以外を使う場合は、使うサービスをCloudflare Zero Trustの「Integrations → Identity providers」に登録してから、`npm run setup:cloudflare` を再実行します。登録済みの方式が初期設定に追加されます。選んだサービスでログインし、表示されたアカウントを確認して登録します。セットアップに使ったCloudflareユーザーとメールアドレスが異なるアカウントも登録できます。[Cloudflareの認証プロバイダー設定](https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/)
@@ -30,7 +32,7 @@ VectorizeとCloudflare Accessの反映は、処理ごとに最大5分待ちま�
 
 途中で止まった場合は、同じフォルダーで `npm run setup:cloudflare` を再実行します。作成済みのリソースを再利用します。認証が切れた場合は `npm run setup:cloudflare -- --reauthenticate` で再認証できます。セットアップの進捗とシークレットはGit管理対象外の `.wrangler/cloudflare-setup/` に保存します。
 
-MCPの接続先は公開URLの `/mcp` です。接続時に、初期設定で登録したOAuthプロバイダーと同じアカウントでログインします。Webで専用IDとパスワードを選んだ場合は、MCPではセットアップ時のCloudflareアカウントを使います。外部API（`/api/…`）もセットアップ時のCloudflareアカウントで認証します。
+MCPの接続先は公開URLの `/mcp` です。MCPのログインには初期設定で登録したOAuthプロバイダーと同じアカウントを使います。セットアップコマンドを開いたままブラウザーで初期設定を完了すると、選んだ方式だけがMCPに反映されます。先にコマンドを終了した場合は、初期設定の完了後に `npm run setup:cloudflare` を再実行します。Webで専用IDとパスワードを選んだ場合は、MCPではセットアップ時のCloudflareアカウントを使います。外部API（`/api/…`）もセットアップ時のCloudflareアカウントで認証します。
 
 既存の公開環境は、同じフォルダーで `npm run setup:cloudflare` を一度実行してMCPの認証設定を更新し、MCPクライアントを再接続してください。以前にWebのOAuthを登録した環境でMCPの認証が通らない場合は、登録済みの方式でWebにログインしてから接続してください。
 

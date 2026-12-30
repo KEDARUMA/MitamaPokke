@@ -1,0 +1,31 @@
+/* WebとChatGPTの検索結果で表紙、本文、配置のスタイルを共用する。 */
+:root {
+  --paper: #f4f3ec;
+  --panel: #fffefa;
+  --ink: #1c2b26;
+  --muted: #4e6058;
+  --line: #d5dbd3;
+  --accent: #235b46;
+  --accent-tint: #edf4eb;
+  --card-min-width: 208px;
+  --card-gap: .65rem;
+}
+.result-list.library-items { display: grid; align-items: start; gap: var(--card-gap); }
+.library-items[data-layout="cards"] { grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--card-min-width)), 1fr)); }
+.library-items[data-layout="cards"][data-packed] { position: relative; display: block; height: var(--board-height); }
+.library-items[data-layout="cards"][data-packed] > .library-card {
+  position: absolute; width: var(--board-card-width); inset: var(--card-top, 0px) auto auto var(--card-left, 0px);
+}
+.library-card { display: flex; flex-direction: column; gap: .58rem; min-width: 0; padding: .82rem; border: 1px solid var(--line); border-radius: .68rem; background: var(--panel); cursor: pointer; }
+.library-card:hover, .library-card:focus-within { border-color: #9aaa9e; box-shadow: 0 2px 5px rgb(28 43 38 / 9%); }
+.library-card h3 :is(button, a) { width: 100%; min-height: auto; padding: 0; border: 0; color: var(--ink); text-align: left; font-size: 1.05rem; overflow-wrap: anywhere; }
+.library-card h3 :is(button, a):hover { color: var(--accent); background: transparent; text-decoration: underline; }
+.card-content { display: block; height: auto; white-space: pre-wrap; font-weight: 500; }
+.card-image { display: block; width: 100%; max-height: 13rem; object-fit: contain; background: var(--paper); border-radius: .4rem; margin-bottom: .5rem; }
+.card-video { position: relative; display: grid; place-items: center; aspect-ratio: 16 / 9; overflow: hidden; }
+.card-video canvas { width: 100%; height: 100%; position: absolute; inset: 0; object-fit: contain; }
+.card-actions { display: flex; align-items: flex-end; justify-content: space-between; gap: .35rem; }
+.card-actions .label-chips { min-width: 0; }
+.card-excerpt { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; margin-top: .35rem; }
+.label-chips { display: flex; flex-wrap: wrap; gap: .32rem; margin-top: .35rem; }
+.label-chip { padding: .1rem .42rem; border-radius: .35rem; background: var(--accent-tint); color: var(--accent); font-size: .8rem; overflow-wrap: anywhere; }

@@ -466,6 +466,10 @@ function NoteDialog() {
             aria-label="参照元のメモ" title="参照元のメモ" aria-haspopup="dialog" hidden>
             <ButtonIcon name="notes" />
           </button>
+          <button type="button" className="icon-button" id="note-copy-link"
+            aria-label="リンクをコピー" title="リンクをコピー" hidden>
+            <ButtonIcon name="link" />
+          </button>
           <button type="button" className="icon-button" id="note-information" aria-label="インフォメーション" title="インフォメーション"
             aria-haspopup="dialog" aria-controls="document-information-dialog" hidden>
             <ButtonIcon name="info" />
@@ -755,6 +759,9 @@ function DocumentInformationDialog() {
 function DocumentMenu() {
   return (
     <div className="note-menu-panel" id="document-menu" popover="auto" role="group" aria-label="メニュー">
+      <Button variant="ghost" type="button" className="icon-label" id="document-copy-link" hidden>
+        <ButtonIcon name="link" /> リンクをコピー
+      </Button>
       <Button variant="ghost" type="button" className="icon-label" id="document-information"
         aria-haspopup="dialog" aria-controls="document-information-dialog">
         <ButtonIcon name="info" /> インフォメーション

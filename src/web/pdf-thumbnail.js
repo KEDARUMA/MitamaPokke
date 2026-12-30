@@ -1,10 +1,9 @@
 // PDFを同じオリジンのWorkerで読み込み、1ページ目だけを描画する。
-export async function renderPdfThumbnail(canvas, source, width, signal) {
+export async function renderPdfThumbnail(canvas, source, width, signal, assets = new URL("/ui.js?pdf=", location.origin).href) {
   const data = await source();
   if (signal.aborted) return;
   const { AnnotationMode, getDocument, GlobalWorkerOptions } = await import("pdfjs-dist/build/pdf.mjs");
   if (signal.aborted) return;
-  const assets = new URL("/ui.js?pdf=", location.origin).href;
   GlobalWorkerOptions.workerSrc = assets + "worker";
   const task = getDocument({
     data: new Uint8Array(data),

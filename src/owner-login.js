@@ -1,6 +1,7 @@
 import { readBounded, RequestError } from "./originals.js";
 import { webOAuthProviders } from "./web-oauth-providers.js";
 import { authenticationPage } from "./auth-page.js";
+import { DOCUMENT_ID, DOCUMENT_LINK_KEY } from "./document-link.js";
 
 // ブラウザー用Cookieは用途ごとに分け、所有者の登録世代に結び付ける。
 const ticketName = "__Host-mitamapokke-setup";
@@ -93,11 +94,13 @@ export async function checkOwnerLoginRequest(request, env, context, url) {
   }
 
   const home = route === "/" && request.method === "GET";
+  const linkedId = url.searchParams.get("open");
+  const linkedQuery = DOCUMENT_ID.test(linkedId ?? "") ? "?open=" + linkedId : "";
   if (!owner) return home ? redirect("/setup") : empty(401);
   const session = await readTicket(request, env, sessionName);
   const authenticated = session?.[1] === owner.auth_generation;
   if (route === "/login") {
-    if (authenticated) return redirect("/");
+    if (authenticated) return redirect("/" + linkedQuery);
     if (owner.auth_method === "password") return handlePasswordLogin(request, env, url, owner);
     const selected = owner.oauth_provider === "cloudflare" ? { key: "cloudflare", label: "Cloudflare" }
       : providers.find(({ key }) => key === owner.oauth_provider);
@@ -106,7 +109,7 @@ export async function checkOwnerLoginRequest(request, env, context, url) {
     }
     return handleOAuthLogin(request, env, url, owner, selected);
   }
-  if (!authenticated) return home ? redirect("/login") : empty(401);
+  if (!authenticated) return home ? redirect("/login" + linkedQuery) : empty(401);
   return mutation && origin !== url.origin ? empty(403) : null;
 }
 
@@ -124,7 +127,15 @@ async function handleOAuthLogin(request, env, url, owner, selected) {
   return authenticationPage("MitamaPokkeにログイン", `
     <form class="auth-form" method="post" action="/login">
       ${oauthButton(selected.key, `${selected.label}でログイン`)}
-    </form>`);
+    </form>`, { script: rememberLinkedDocument(url) });
+}
+
+// 認証画面を経由しても、リンクした資料を同じブラウザータブで開けるようにする。
+function rememberLinkedDocument(url) {
+  const id = url.searchParams.get("open");
+  return DOCUMENT_ID.test(id ?? "")
+    ? `try { sessionStorage.setItem(${JSON.stringify(DOCUMENT_LINK_KEY)}, ${JSON.stringify(id)}); } catch {}`
+    : "";
 }
 
 // MCPではAccessが検証したプロバイダーと、Webで登録した所有者を照合する。
@@ -250,7 +261,7 @@ function escapeHtml(value) {
 
 // Workerの秘密鍵で検証値を照合し、試行回数を送信元単位で制限する。
 async function handlePasswordLogin(request, env, url, owner) {
-  if (request.method === "GET") return loginPage(owner.password_salt);
+  if (request.method === "GET") return loginPage(owner.password_salt, "", 200, rememberLinkedDocument(url));
   if (request.method !== "POST") return empty(405);
   const form = await readForm(request, url);
   const source = await sign(env, "login-source", request.headers.get("cf-connecting-ip") ?? "unknown");
@@ -407,8 +418,10 @@ function oauthNavigationPage({ key, label }) {
 }
 
 // 専用ID・パスワードのログイン画面を返す。
-function loginPage(salt, error = "", status = 200) {
-  return authenticationPage("MitamaPokkeにログイン", passwordForm("/login", salt, false), { error, status, script: credentialScript });
+function loginPage(salt, error = "", status = 200, linkedDocument = "") {
+  return authenticationPage("MitamaPokkeにログイン", passwordForm("/login", salt, false), {
+    error, status, script: linkedDocument + "\n" + credentialScript,
+  });
 }
 
 // パスワード欄にはnameを付けず、平文を送信しない。

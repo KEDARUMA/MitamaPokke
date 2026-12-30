@@ -1,10 +1,13 @@
+import { parseDocument } from "htmlparser2";
+import { marked } from "marked";
 import { documentView as parseDocumentView, NOTE_MIME_TYPES as MIME_TYPES, serializeEditedNote } from "./document-view.js";
 import { entryPath } from "./import-archive.js";
 import { attachmentStatements } from "./note-attachments.js";
 import { catalogStatement } from "./library-store.js";
 import { invalidateSemantic, searchSourceStatements } from "./search-data.js";
 import { parseNoteLabels } from "./note-labels.js";
-import { describeOriginal, originalId, readBounded, RequestError, storeOriginal } from "./originals.js";
+import { noteImagePath } from "./note-image-path.js";
+import { describeOriginal, fetchAttachment, originalId, readBounded, RequestError, storeOriginal } from "./originals.js";
 import { checkWebUploadSize } from "./web-uploads.js";
 
 // MarkdownとHTMLの解析は1 MiB、原本1件は8 MiB、リクエスト全体は24 MiBまでに抑える。
@@ -14,6 +17,11 @@ const MAX_FILE_BYTES = 8 * MIB;
 const MAX_REQUEST_BYTES = 24 * MIB;
 // 編集版と検索用テキストをD1のバッチ内で更新できる大きさに抑える。
 const MAX_EDIT_BYTES = 128 * 1024;
+// ChatGPTのコピーに含まれる配信画像は、専用の添付パスで本文と対応づける。
+const CHATGPT_IMAGE_HOST = "images.openai.com";
+const CHATGPT_IMAGE_DIRECTORY = "chatgpt-images/";
+const IMAGE_EXTENSIONS = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp" };
+const OMIT_IMAGE_REFERENCES = new Set("script style head iframe object embed template noscript svg math video audio canvas".split(" "));
 
 // ラベルの入力エラーをメモ本文とは別に返す。
 function readNoteLabels(value) {
@@ -111,7 +119,112 @@ function newAttachmentPaths(uploads, existing = []) {
 
 // 汎用のファイル登録とは別に、本文と添付を一件のメモとして受け付ける。
 export async function saveWebNote(request, env) {
-  const form = await readNoteForm(request);
+  return saveNote(await readNoteForm(request), env);
+}
+
+// MCPのタイトルと本文を、Webと同じメモの保存処理に渡す。
+export async function saveMcpNote(args, env) {
+  const title = typeof args?.title === "string" ? args.title.trim() : "";
+  const body = args?.body;
+  const { format = "text", images = [], image_paths: paths = [] } = args ?? {};
+  if (!title || title.length > 120 || typeof body !== "string" || !body.trim()) {
+    throw new RequestError(400, "タイトルは1〜120文字で、空でないメモ本文を指定してください。");
+  }
+  if ((format !== "text" && format !== "markdown") || !Array.isArray(images) || !Array.isArray(paths)
+      || images.length !== paths.length || images.length > 12 || (format === "text" && images.length)) {
+    throw new RequestError(400, "画像を含む回答にはMarkdownと、画像ごとの相対パスを指定してください。");
+  }
+  if (byteSize(body) > MAX_EDIT_BYTES) throw new RequestError(413, "編集できる本文は128 KiBまでです。");
+
+  const form = new FormData();
+  form.set("format", format);
+  form.set("editor", format === "markdown" ? "source" : "1");
+  form.set("body", new File([body], title, { type: MIME_TYPES[format] }));
+  if (format === "markdown") {
+    await appendMcpImages(form, body, images, paths, env);
+  }
+  return saveNote(form, env, format === "markdown");
+}
+
+// コードや非表示の要素を除き、ChatGPTの配信画像を参照順に集める。
+function chatGptImageReferences(body, format) {
+  const html = format === "markdown" ? marked.parse(body, { async: false, gfm: true }) : body;
+  const references = new Map();
+  const pending = [...parseDocument(html).children].reverse();
+  while (pending.length) {
+    const node = pending.pop();
+    if (OMIT_IMAGE_REFERENCES.has(node.name)) continue;
+    const reference = node.name === "img" ? node.attribs.src : node.name === "a" ? node.attribs.href : undefined;
+    const url = reference && URL.parse(reference);
+    if (url?.protocol === "https:" && url.hostname === CHATGPT_IMAGE_HOST && !url.port && !url.username && !url.password
+        && /^\/static-rsc-\d+\/[A-Za-z0-9_-]+$/.test(url.pathname)) {
+      url.hash = "";
+      references.set(reference.trim(), url.href);
+    }
+    for (let index = (node.children?.length ?? 0) - 1; index >= 0; index--) pending.push(node.children[index]);
+  }
+  return references;
+}
+
+// 配信先を基に、元のURLから同じ添付を開き直せるパスを作る。
+async function chatGptImagePath(url) {
+  return CHATGPT_IMAGE_DIRECTORY + (await originalId(url)).slice(0, 32) + ".";
+}
+
+// 渡された画像と本文内の参照を照合し、取得できた原本をまとめて保存処理へ渡す。
+async function appendMcpImages(form, body, images, paths, env) {
+  const sources = new Map();
+  for (const [index, file] of images.entries()) {
+    let path;
+    try { path = entryPath(paths[index]); } catch {}
+    if (!path || path.length > 512 || sources.has(path)
+        || typeof file?.file_id !== "string" || !file.file_id.trim() || typeof file.download_url !== "string") {
+      throw new RequestError(400, "各画像に原本ファイルと重複しない相対パスを指定してください。");
+    }
+    sources.set(path, file);
+  }
+  const referenced = new Set();
+  const copiedReferences = chatGptImageReferences(body, "markdown");
+  const copiedUrls = new Set(copiedReferences.values());
+  if (copiedUrls.size + sources.size > 12) throw new RequestError(413, "添付は一度に12件までです。");
+  let unresolved = false;
+  parseDocumentView(body, "markdown", (src) => {
+    const path = imagePath(src, sources);
+    if (path) referenced.add(path);
+    else if (!copiedReferences.has(src?.trim())) unresolved = true;
+    return path;
+  });
+  if (unresolved || referenced.size !== sources.size) {
+    throw new RequestError(400, "本文の画像と同梱ファイルが一致しません。画像の原本と、本文で参照する相対パスを確認してください。");
+  }
+  let size = byteSize(body);
+  for (const [path, file] of sources) {
+    const { bytes } = await fetchAttachment(file.download_url, env, fetch).catch((error) => {
+      if (error instanceof RequestError && error.status === 400) {
+        const source = URL.parse(file.download_url);
+        const host = source?.hostname || "ホストなし";
+        const protocol = source?.protocol || "絶対URLなし";
+        throw new RequestError(400, "画像の取得先を確認できません（" + protocol + " " + host + "）。");
+      }
+      throw error;
+    });
+    size += bytes.byteLength;
+    if (size > MAX_REQUEST_BYTES) throw new RequestError(413, "メモと添付の合計は24 MiBまでです。");
+    form.append("image:" + path, new File([bytes], path.split("/").at(-1)));
+  }
+  for (const url of copiedUrls) {
+    const { bytes } = await fetchAttachment(url, { FILE_DOWNLOAD_HOSTS: CHATGPT_IMAGE_HOST }, fetch);
+    const extension = IMAGE_EXTENSIONS[imageType(bytes)];
+    if (!extension) throw new RequestError(415, "コピーした画像はPNG・JPEG・WebPに対応しています。");
+    size += bytes.byteLength;
+    if (size > MAX_REQUEST_BYTES) throw new RequestError(413, "メモと添付の合計は24 MiBまでです。");
+    const path = await chatGptImagePath(url) + extension;
+    form.append("image:" + path, new File([bytes], path.split("/").at(-1)));
+  }
+}
+
+// メモと添付の保存、検索用テキストの準備を共有する。
+async function saveNote(form, env, preserveLayout = false) {
   const format = form.get("format");
   const labels = form.has("labels") ? readNoteLabels(form.get("labels")) : [];
   const mimeType = Object.hasOwn(MIME_TYPES, format) ? MIME_TYPES[format] : null;
@@ -132,13 +245,13 @@ export async function saveWebNote(request, env) {
   const attachments = newAttachmentPaths(await readNoteAttachments(form, env));
   const images = new Map(attachments.map((file) => [file.path, file]));
   const content = editor && !sourceEditor ? editedNoteContent(input, format, images) : input;
-  const bytes = editor ? new TextEncoder().encode(content) : originalBytes;
+  const bytes = editor && !sourceEditor ? new TextEncoder().encode(content) : originalBytes;
   const projection = documentView(content, format, images);
   if (editor && (bytes.byteLength > MAX_EDIT_BYTES || byteSize(projection.text) > MAX_EDIT_BYTES)) {
     throw new RequestError(413, "編集できる本文は128 KiBまでです。");
   }
   const id = await originalId(JSON.stringify([
-    "web-note", format, fileName, await digest(bytes),
+    preserveLayout ? "mcp-markdown" : "web-note", format, fileName, await digest(bytes),
     attachments.map(({ path, id: imageId }) => [path, imageId]).sort(),
   ]));
   const originals = new Map();
@@ -149,7 +262,9 @@ export async function saveWebNote(request, env) {
       }));
     }
   }
-  const note = await storeOriginal(env, id, bytes, fileName, mimeType, { noteFormat: format });
+  const note = await storeOriginal(env, id, bytes, fileName, mimeType, {
+    noteFormat: format, ...(preserveLayout ? { notePresentation: "markdown" } : {}),
+  });
   const statements = [
     catalogStatement(env.DB, note),
     ...searchSourceStatements(env.DB, id, [{ text: projection.text || fileName }]),
@@ -184,14 +299,32 @@ export async function loadWebNote(env, url, id) {
   if (edit) await object.body.cancel();
   const content = edit?.body ?? await originalBody(env, object);
   const images = new Map(results.map((image) => [image.path, image]));
+  const preserveLayout = object.customMetadata.notePresentation === "markdown";
+  const imageReferences = new Map();
+  if (preserveLayout && format !== "text" && results.some(({ path }) => path.startsWith(CHATGPT_IMAGE_DIRECTORY))) {
+    for (const [reference, url] of chatGptImageReferences(content, format)) {
+      const prefix = await chatGptImagePath(url);
+      const path = Object.values(IMAGE_EXTENSIONS).map((extension) => prefix + extension).find((candidate) => images.has(candidate));
+      if (path) {
+        const references = imageReferences.get(path) ?? [];
+        references.push(reference);
+        imageReferences.set(path, references);
+      }
+    }
+  }
   const { nodes } = documentView(content, format, images);
   const attachments = await Promise.all(results.map(async ({ path, id: imageId }) => {
     const original = await env.ORIGINALS.head(imageId);
-    return { ...await describeOriginal(env, url, original), path, fileName: path.split("/").at(-1) };
+    const references = imageReferences.get(path);
+    return {
+      ...await describeOriginal(env, url, original), path, fileName: path.split("/").at(-1),
+      ...(references ? { imageReferences: references } : {}),
+    };
   }));
   return {
     format, nodes, attachments, labels: JSON.parse(document?.labels ?? "[]"),
     ...(format !== "text" ? { source: content } : {}),
+    ...(preserveLayout ? { preserveLayout: true } : {}),
     trashedAt: document?.trashedAt ?? null, version: edit?.version ?? null,
     editable: byteSize(content) <= MAX_EDIT_BYTES,
     updatedAt: edit?.updatedAt ?? object.uploaded.getTime(),
@@ -390,12 +523,8 @@ function imageType(bytes) {
 
 // 同梱画像のパスだけを解決し、外部URLや埋め込みデータは読み込まない。
 function imagePath(src, images) {
-  const origin = "https://note-files.invalid";
-  if (!src || /^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(src.trim())) return;
-  const url = URL.parse(src, origin + "/");
-  if (!url || url.origin !== origin) return;
   try {
-    const path = entryPath(decodeURIComponent(url.pathname.slice(1)));
+    const path = entryPath(noteImagePath(src));
     const type = images.get(path)?.type;
     if (images.has(path) && (!type || type.startsWith("image/"))) return path;
   } catch {

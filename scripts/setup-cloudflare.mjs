@@ -7,6 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs, stripVTControlCharacters, styleText } from "node:util";
 import { webOAuthProviders } from "../src/web-oauth-providers.js";
+import { checkIphoneSigning, setupIphoneSharing } from "./setup-iphone-sharing.mjs";
 
 // セットアップ用の設定とシークレットは既存のWrangler設定から独立させる。
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -502,8 +503,11 @@ export default defineConfig({
       INITIAL_SETUP_CODE: randomBytes(32).toString("hex"),
       DOWNLOAD_SIGNING_KEY: randomBytes(32).toString("hex"),
     };
-  if (!secrets.WEB_AUTH_SECRET) {
-    secrets.WEB_AUTH_SECRET = randomBytes(32).toString("hex");
+  const needsWebSecret = !secrets.WEB_AUTH_SECRET;
+  const needsIphoneSecret = options["iphone-share"] && !secrets.IPHONE_SHARE_INGEST_TOKEN;
+  if (needsWebSecret || needsIphoneSecret) {
+    if (needsWebSecret) secrets.WEB_AUTH_SECRET = randomBytes(32).toString("hex");
+    if (needsIphoneSecret) secrets.IPHONE_SHARE_INGEST_TOKEN = randomBytes(32).toString("hex");
     writeFileSync(secretsFile + ".tmp", JSON.stringify(secrets, null, 2) + "\n", { mode: 0o600 });
     renameSync(secretsFile + ".tmp", secretsFile);
   }
@@ -525,6 +529,7 @@ export default defineConfig({
   state.ownerLoginDeployed = true;
   state.ownerOAuthLinkingDeployed = true;
   state.backgroundImportsDeployed = true;
+  if (secrets.IPHONE_SHARE_INGEST_TOKEN) state.iphoneSharingDeployed = true;
   state.mcpOAuthCloudflareId = cloudflareId;
   state.webOAuthProviderBindings = providers.map(({ key, id }) => [key, id]);
   saveState();
@@ -664,21 +669,20 @@ function findMcpAccessApplication(cmd, name, domain) {
   return entries[0];
 }
 
-// Accessで使える方式を用意し、Workerで初期設定に登録された本人だけを許可する。
-function ensureMcpAccessApplication(cmd, app, name, domain, cloudflareId, webProviders, oauthConfiguration) {
-  const allowedIdps = [cloudflareId, ...webProviders.map(({ id }) => id)];
-  const policies = [{
+// 初期設定で選んだ方式だけをAccessに公開し、Workerで登録済みの本人を照合する。
+function ensureMcpAccessApplication(cmd, app, name, domain, cloudflareId, selectedId, oauthConfiguration) {
+  const policy = selectedId === cloudflareId ? {
     name: "MitamaPokke Cloudflare owner", decision: "allow", include: [{ email: { email: state.owner } }],
     require: [{ login_method: { id: cloudflareId } }],
-  }];
-  if (webProviders.length) policies.push({
+  } : {
     name: "MitamaPokke linked account", decision: "allow",
-    include: webProviders.map(({ id }) => ({ login_method: { id } })),
-  });
+    include: [{ login_method: { id: selectedId } }],
+    require: [],
+  };
   const settings = {
     type: "self_hosted", name, domain, destinations: [{ type: "public", uri: domain }],
-    allowed_idps: allowedIdps, auto_redirect_to_identity: allowedIdps.length === 1,
-    allow_authenticate_via_warp: false, app_launcher_visible: false, policies,
+    allowed_idps: [selectedId], auto_redirect_to_identity: true,
+    allow_authenticate_via_warp: false, app_launcher_visible: false, policies: [policy],
   };
   if (!app) {
     if (state.mcpAccessApplicationId) {
@@ -691,32 +695,30 @@ function ensureMcpAccessApplication(cmd, app, name, domain, cloudflareId, webPro
     return;
   }
   const details = cfCommand([...cmd, "get", app.id]);
-  const currentPolicies = details.policies ?? [];
+  const [currentPolicy] = details.policies ?? [];
   const normalizeRules = (rules = []) => JSON.stringify(rules.map((rule) => JSON.stringify(rule)).sort());
-  const matchesPolicy = (policy) => currentPolicies.some((current) =>
-    current.name === policy.name && current.decision === policy.decision && !current.exclude?.length
-    && normalizeRules(current.include) === normalizeRules(policy.include)
-    && normalizeRules(current.require) === normalizeRules(policy.require));
-  const configured = currentPolicies.length === policies.length && policies.every(matchesPolicy)
-    && JSON.stringify([...(details.allowed_idps ?? [])].sort()) === JSON.stringify([...allowedIdps].sort())
-    && Boolean(details.auto_redirect_to_identity) === settings.auto_redirect_to_identity;
+  const configured = details.policies?.length === 1 && currentPolicy.name === policy.name
+    && currentPolicy.decision === policy.decision && !currentPolicy.exclude?.length
+    && normalizeRules(currentPolicy.include) === normalizeRules(policy.include)
+    && normalizeRules(currentPolicy.require) === normalizeRules(policy.require)
+    && details.allowed_idps?.length === 1 && details.allowed_idps[0] === selectedId
+    && details.auto_redirect_to_identity === true;
   if (details.oauth_configuration?.enabled !== true || details.allow_authenticate_via_warp === true
       || details.destinations?.some(({ uri }) => uri !== domain)
       || (state.mcpAccessApplicationId ? state.mcpAccessApplicationId !== app.id : !configured)) {
     throw new Error(message("MCP用Accessアプリの設定を確認してください。", "Check the settings of the Access application for MCP."));
   }
   if (!configured) {
-    const managedPolicies = policies.map((policy) => ({
-      ...currentPolicies.find((current) => current.name === policy.name), ...policy,
-      require: policy.require ?? [], exclude: [],
-    }));
-    cfCommand([...cmd, "update", app.id, ...body({ ...details, ...settings, policies: managedPolicies })]);
+    const managedPolicy = details.policies?.find((current) => current.name === policy.name);
+    cfCommand([...cmd, "update", app.id, ...body({
+      ...details, ...settings, policies: [{ ...managedPolicy, ...policy, exclude: [] }],
+    })]);
   }
   state.mcpAccessApplicationId = app.id;
   saveState();
 }
 
-// 管理者の認証と既存APIのOAuth登録を維持し、MCPには初期設定で選べる方式を用意する。
+// Webのログイン経路を設定し、MCPには所有者登録を読み直して反映する。
 function configureAccess(provider, webProviders) {
   ensureAccessApplication(state.name + " attachments", state.host + "/files/*", {
     app_launcher_visible: false,
@@ -725,7 +727,7 @@ function configureAccess(provider, webProviders) {
   const access = ["zero-trust", "access", "applications"];
   const mcpName = state.name + " MCP";
   const mcpDomain = state.host + "/mcp";
-  const mcpApp = findMcpAccessApplication(access, mcpName, mcpDomain);
+  findMcpAccessApplication(access, mcpName, mcpDomain);
   const ownerRoutes = ["/api/*", "/setup", "/auth/cloudflare"];
   const oauthConfiguration = {
     enabled: true,
@@ -742,8 +744,6 @@ function configureAccess(provider, webProviders) {
     oauth_configuration: oauthConfiguration,
     policies: [{ name: "MitamaPokke owner", decision: "allow", include: [{ email: { email: state.owner } }] }],
   }, [mcpDomain, state.host]);
-  ensureMcpAccessApplication(access, mcpApp, mcpName, mcpDomain, provider.id, webProviders,
-    ownerApp?.oauth_configuration ?? oauthConfiguration);
   const legacy = state.legacyWorkspace;
   const workspace = legacy && webProviders.find(({ key, id }) => key === "google-workspace" && id === legacy.id);
   // 古いGoogleの入口を先に移動してから、個人向けGoogle用の入口を作る。
@@ -764,6 +764,16 @@ function configureAccess(provider, webProviders) {
       params: [legacy.generation],
     })]);
   }
+  return (method) => {
+    const selected = method === null || method === "cloudflare" ? provider : webProviders.find(({ key }) => key === method);
+    if (!selected) throw new Error(message(
+      "登録済みのMCPログイン方式をCloudflare Accessで確認してください。",
+      "Check the registered MCP sign-in method in Cloudflare Access.",
+    ));
+    const mcpApp = findMcpAccessApplication(access, mcpName, mcpDomain);
+    ensureMcpAccessApplication(access, mcpApp, mcpName, mcpDomain, provider.id, selected.id,
+      ownerApp?.oauth_configuration ?? oauthConfiguration);
+  };
 }
 
 // Webのログイン誘導、MCPの認証要求、添付の署名チェックが反映されるまで待つ。
@@ -801,22 +811,35 @@ async function checkAccess(providers) {
   }, "Cloudflare Accessの設定", "the Cloudflare Access settings");
 }
 
-// 管理者が同じCloudflareアカウントで初期設定を再開し、コードを再発行できる。
-async function showSetup() {
-  const code = options["reset-setup"] ? randomBytes(32).toString("hex") : null;
-  const sql = code
-    ? "UPDATE instance_setup SET reset_digest = ? WHERE singleton = 1 RETURNING singleton"
-    : "SELECT instance_owner.singleton AS owner, instance_setup.reset_digest FROM instance_setup LEFT JOIN instance_owner USING (singleton) WHERE singleton = 1";
-  const params = code ? [createHash("sha256").update(code).digest("hex")] : [];
-  const result = cfCommand(["d1", "query", state.databaseId, ...body({ sql, params })]);
+// 所有者の登録状態と、MCPに適用する方式をD1から読み取る。
+function readSetupStatus() {
+  const result = cfCommand(["d1", "query", state.databaseId, ...body({
+    sql: `SELECT instance_owner.oauth_provider AS provider, instance_setup.reset_digest IS NOT NULL AS reset_pending
+      FROM instance_setup LEFT JOIN instance_owner USING (singleton) WHERE singleton = 1`,
+  })]);
   const rows = Array.isArray(result) ? result[0]?.results : result?.results;
   if (rows?.length !== 1) throw new Error(message(
     "初期設定の状態を確認できません。",
     "Could not verify the initial setup status.",
   ));
+  return rows[0];
+}
+
+// ブラウザーで選んだログイン方式を、所有者の登録完了後にMCPへ反映する。
+async function showSetup(status, configureMcp) {
+  const code = options["reset-setup"] ? randomBytes(32).toString("hex") : null;
+  if (code) {
+    const result = cfCommand(["d1", "query", state.databaseId, ...body({
+      sql: "UPDATE instance_setup SET reset_digest = ? WHERE singleton = 1 RETURNING singleton",
+      params: [createHash("sha256").update(code).digest("hex")],
+    })]);
+    const rows = Array.isArray(result) ? result[0]?.results : result?.results;
+    if (rows?.length !== 1) throw new Error(message("初期設定コードを再発行できませんでした。", "Could not reissue the setup code."));
+  }
+  const needsSetup = Boolean(code) || status.provider === null;
   section("🎉", "MitamaPokkeを開く", "Open MitamaPokke");
-  if (code || !rows[0].owner) {
-    if (!code && rows[0].reset_digest) {
+  if (needsSetup) {
+    if (!code && status.reset_pending) {
       console.log(message(
         "リセット済みです。再発行したコードを使うか、npm run setup:cloudflare -- --reset-setup を再実行してください。",
         "Setup was reset. Use the new code or run npm run setup:cloudflare -- --reset-setup again.",
@@ -827,6 +850,23 @@ async function showSetup() {
     }
   }
   await offerBrowser("https://" + state.host + "/");
+  if (!needsSetup) return;
+
+  let registration;
+  try {
+    await waitForPropagation(() => {
+      registration = readSetupStatus();
+      return registration.provider !== null;
+    }, "初期設定", "initial setup");
+  } catch (error) {
+    if (!(error instanceof PropagationPending)) throw error;
+    throw new PropagationPending(message(
+      "ブラウザーで初期設定を終えてから、npm run setup:cloudflare を実行すると、選んだ認証方式をMCPに反映します。",
+      "Finish setup in the browser, then run npm run setup:cloudflare to apply your selected sign-in method to MCP.",
+    ));
+  }
+  configureMcp(registration.provider);
+  console.log("✅ " + message("選んだログイン方式をMCPに反映しました。", "Applied the selected sign-in method to MCP."));
 }
 
 const lock = join(directory, "running.lock");
@@ -845,7 +885,9 @@ try {
     "redirect-uri": { type: "string", multiple: true },
     "reauthenticate": { type: "boolean" },
     "reset-setup": { type: "boolean" },
+    "iphone-share": { type: "boolean" },
   } }));
+  if (options["iphone-share"]) checkIphoneSigning();
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   writeFileSync(lock, String(process.pid), { flag: "wx", mode: 0o600 });
   locked = true;
@@ -886,6 +928,7 @@ try {
     await provisionData();
     await deployWorker(webProviders, cloudflareProvider.id);
   } else if (!state.backgroundImportsDeployed || !state.ownerOAuthLinkingDeployed || state.mcpOAuthCloudflareId !== cloudflareProvider.id
+      || (options["iphone-share"] && !state.iphoneSharingDeployed)
       || JSON.stringify(state.webOAuthProviderBindings) !== JSON.stringify(currentProviderBindings)) {
     section("🗄️", "既存データベースの更新", "Update the existing database");
     cfCommand(["d1", "migrations", "apply", state.databaseId, "--dir", join(root, "migrations")]);
@@ -893,13 +936,22 @@ try {
   }
   section("🔒", "Cloudflare Accessの設定", "Configure Cloudflare Access");
   console.log(message("所有者だけがログインできるようにし、認証の設定を確認します。", "Restricting sign-in to the owner and verifying the authentication settings."));
-  configureAccess(cloudflareProvider, webProviders);
+  const configureMcp = configureAccess(cloudflareProvider, webProviders);
+  const setupStatus = readSetupStatus();
+  configureMcp(setupStatus.provider);
   await checkAccess(webProviders);
   if (state.legacyWorkspace) {
     delete state.legacyWorkspace;
     saveState();
   }
-  await showSetup();
+  await showSetup(setupStatus, configureMcp);
+  if (options["iphone-share"]) {
+    const { IPHONE_SHARE_INGEST_TOKEN: ingestToken } = JSON.parse(readFileSync(secretsFile, "utf8"));
+    const shortcut = setupIphoneSharing({ directory, state, ingestToken, cfCommand, items, body });
+    section("📲", "iPhone共有の準備完了", "iPhone sharing is ready");
+    console.log(shortcut);
+    console.log(message("このファイルを自分のiPhoneにAirDropして開きます。", "AirDrop this file to your iPhone and open it."));
+  }
 } catch (error) {
   if (error instanceof PropagationPending) {
     section("⏳", "Cloudflareの反映待ち", "Waiting for Cloudflare");

@@ -2,6 +2,7 @@ import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { build } from "esbuild";
 
 // Workerが配信するReactのコードとHeroUIのCSSをローカルで生成する。
@@ -10,6 +11,20 @@ const cliPackage = require.resolve("@tailwindcss/cli/package.json");
 const { bin } = JSON.parse(await readFile(cliPackage, "utf8"));
 const directory = "dist/web";
 await mkdir(directory, { recursive: true });
+
+// 公開されたコードと素材を識別できるよう、ソースと依存関係からビルド番号を作る。
+const buildInputs = ["package.json", "package-lock.json", "scripts/build-web.mjs"];
+for (const tree of ["src", "assets"]) {
+  const files = await readdir(tree, { recursive: true, withFileTypes: true });
+  buildInputs.push(...files.filter((file) => file.isFile()).map((file) => file.parentPath + "/" + file.name));
+}
+const fingerprint = createHash("sha256");
+for (const file of buildInputs.sort()) {
+  fingerprint.update(file).update("\0").update(await readFile(file)).update("\0");
+}
+const { version } = JSON.parse(await readFile("package.json", "utf8"));
+await writeFile(directory + "/build-version.txt", "v" + version + "+" + fingerprint.digest("hex").slice(0, 12));
+
 await build({
   entryPoints: ["src/web/app.jsx"],
   outfile: directory + "/app.js.txt",
@@ -30,6 +45,19 @@ await build({
   minify: true,
   platform: "browser",
   format: "iife",
+});
+
+// ChatGPTの会話内に表示する検索ウィジェットを配信用に同梱する。
+await build({
+  entryPoints: ["src/web/mcp-search-widget.js"],
+  outfile: directory + "/mcp-search.js.txt",
+  bundle: true,
+  minify: true,
+  platform: "browser",
+  format: "esm",
+  jsx: "automatic",
+  define: { "process.env.NODE_ENV": "'production'" },
+  loader: { ".svg": "text", ".css": "text" },
 });
 
 // PDFの描画に必要なWorkerとフォントなどを同じオリジンから配信する。

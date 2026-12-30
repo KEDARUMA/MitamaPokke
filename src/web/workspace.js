@@ -1,6 +1,10 @@
 import { formatNoteLabels } from "../note-labels.js";
+import { noteImagePath } from "../note-image-path.js";
 import { NOTE_MIME_TYPES, serializeEditedNote } from "../document-view.js";
+import { DOCUMENT_ID, DOCUMENT_LINK_KEY, documentLink } from "../document-link.js";
 import { renderImportHistory, renderLabelNavigation, renderLibraryCards } from "./library-ui.jsx";
+import { matchLocation } from "./library-card.jsx";
+import { observeLibraryBoard } from "./library-board.js";
 import { renderPdfThumbnail } from "./pdf-thumbnail.js";
 import { setupAttachmentPreview } from "./attachment-preview.js";
 import { setupRichNoteEditor } from "./rich-note-editor.js";
@@ -186,8 +190,10 @@ export function startWorkspace() {
   const attachmentTrash = element("attachment-detail-trash");
   const attachmentRetry = element("attachment-detail-retry");
   const documentMenu = element("document-menu");
+  const menuCopyLink = element("document-copy-link");
   const noteInformation = element("note-information");
   const noteParent = element("note-parent");
+  const noteCopyLink = element("note-copy-link");
   const noteDownload = element("note-download");
   const noteTrash = element("note-trash");
   const attachmentDrop = element("document-attachment-drop");
@@ -197,10 +203,14 @@ export function startWorkspace() {
   const richEditor = setupRichNoteEditor({
     host: richHost,
     onChange() { if (noteDraft && !noteDraft.saving) noteDraft.dirty = true; },
-    resolveImage(src) {
-      const file = noteDraft?.note.attachments?.find((attachment) => attachment.downloadUrl
-        && !noteDraft.removedAttachments.has(attachment)
-        && (attachment.path === src || attachment.path.split("/").map(encodeURIComponent).join("/") === src));
+    resolveImage(src, linked = false) {
+      const path = !linked && noteDraft?.note.preserveLayout ? noteImagePath(src) : undefined;
+      const file = noteDraft?.note.attachments?.find((attachment) => {
+        if (!attachment.downloadUrl || noteDraft.removedAttachments.has(attachment)) return false;
+        if (attachment.imageReferences?.includes(src?.trim())) return true;
+        return !linked && (attachment.path === path || attachment.path === src
+          || attachment.path.split("/").map(encodeURIComponent).join("/") === src);
+      });
       return file ? localOriginalUrl(file.downloadUrl) : null;
     },
   });
@@ -215,51 +225,10 @@ export function startWorkspace() {
   const textOrder = new Intl.Collator("ja-JP", { sensitivity: "base" });
   const boardLayouts = new Map();
 
-  // 並べ替え後のDOM順で、空き位置が最も高い列からカードを詰める。
-  function packBoard(board) {
-    const cards = [...board.children];
-    const width = board.clientWidth;
-    if (board.dataset.layout !== "cards" || !width || !cards.length) {
-      delete board.dataset.packed;
-      return;
-    }
-    const styles = getComputedStyle(board);
-    const gap = Number.parseFloat(styles.columnGap);
-    const minimum = Number.parseFloat(styles.getPropertyValue("--card-min-width"));
-    const columns = Math.max(1, Math.floor((width + gap) / (minimum + gap)));
-    const cardWidth = (width - (columns - 1) * gap) / columns;
-    board.dataset.packed = "";
-    board.style.setProperty("--board-card-width", cardWidth + "px");
-    const heights = cards.map((card) => card.getBoundingClientRect().height);
-    const bottoms = Array(columns).fill(0);
-    cards.forEach((card, index) => {
-      const top = Math.min(...bottoms);
-      const column = bottoms.indexOf(top);
-      card.style.setProperty("--card-top", top + "px");
-      card.style.setProperty("--card-left", column * (cardWidth + gap) + "px");
-      bottoms[column] += heights[index] + gap;
-    });
-    board.style.setProperty("--board-height", Math.max(...bottoms) - gap + "px");
-  }
-
-  // カードの差し替えや幅の変更に合わせて、描画フレームごとに一度配置する。
+  // 配置を監視し、描画されたカードが変わったときに監視対象を更新する。
   function watchBoard(board) {
-    if (!boardLayouts.has(board)) {
-      let frame;
-      const schedule = () => {
-        if (frame) return;
-        frame = requestAnimationFrame(() => {
-          frame = 0;
-          packBoard(board);
-        });
-      };
-      boardLayouts.set(board, { schedule, observer: new ResizeObserver(schedule) });
-    }
-    const { schedule, observer } = boardLayouts.get(board);
-    observer.disconnect();
-    observer.observe(board);
-    for (const card of board.children) observer.observe(card);
-    schedule();
+    if (!boardLayouts.has(board)) boardLayouts.set(board, observeLibraryBoard(board));
+    boardLayouts.get(board).update();
   }
 
   // 初回は既存の原本を取り込み、再登録せずに一覧へ表示する。
@@ -462,6 +431,7 @@ export function startWorkspace() {
     trash.hidden = !item || item.manageable === 0;
     const download = element("document-download");
     download.hidden = true;
+    menuCopyLink.hidden = !isNoteItem(item) || Boolean(item.trashedAt);
     showStatus("document-menu-status", "");
     documentMenu.showPopover();
     trigger.setAttribute("aria-expanded", "true");
@@ -482,16 +452,76 @@ export function startWorkspace() {
     });
   }
 
+  // 一覧でもメニューでも、既存のメモとして開ける資料を同じ条件で判定する。
+  function isNoteItem(item) {
+    return item.manageable !== 0 && (item.noteFormat || ["text/plain", "text/markdown", "text/html"].includes(item.mimeType));
+  }
+
   // カードに表示した表紙画像も、カードが示す資料を開く。
-  function openLibraryItem(item, trigger) {
-    if (item.manageable !== 0 && (item.noteFormat || ["text/plain", "text/markdown", "text/html"].includes(item.mimeType))) {
-      return openDocument(item, trigger);
+  function openLibraryItem(item, trigger, loadedFile) {
+    if (isNoteItem(item)) return openDocument(item, trigger, loadedFile);
+    return openAttachmentDetail(item, loadedFile);
+  }
+
+  // HTTPのローカル画面でも、現在のメニューやモーダル内でコピーできるようにする。
+  function copyInCurrentView(url, trigger) {
+    const field = document.createElement("textarea");
+    field.className = "visually-hidden";
+    field.readOnly = true;
+    field.value = url;
+    const focus = document.activeElement;
+    const host = trigger.closest("#document-menu, dialog") ?? element("app");
+    host.append(field);
+    try {
+      field.focus({ preventScroll: true });
+      field.select();
+      return document.execCommand("copy");
+    } finally {
+      field.remove();
+      if (focus?.isConnected) focus.focus({ preventScroll: true });
     }
-    return openAttachmentDetail(item);
+  }
+
+  // 原本の期限付きURLではなく、既存のメモを直接開くURLをコピーする。
+  async function copyNoteLink(id, trigger) {
+    const url = documentLink(location.origin, id);
+    if (navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(url);
+        return true;
+      } catch {}
+    }
+    try {
+      return copyInCurrentView(url, trigger);
+    } catch {
+      return false;
+    }
+  }
+
+  // MCPからの直接リンクも、一覧カードと同じメモ・添付画面へ渡す。
+  async function openLinkedDocument() {
+    let id = new URL(location.href).searchParams.get("open");
+    try {
+      id ??= sessionStorage.getItem(DOCUMENT_LINK_KEY);
+      sessionStorage.removeItem(DOCUMENT_LINK_KEY);
+    } catch {}
+    if (!DOCUMENT_ID.test(id ?? "")) return;
+    try {
+      const file = await request("/api/files/" + id + "?web=1");
+      const item = { ...file, ...file.webItem };
+      item.mimeType ??= file.mimeType;
+      if (item.trashedAt) {
+        showStatus("library-status", "アイテムがゴミ箱に入っています。", true);
+        return;
+      }
+      await openLibraryItem(item, element("library-all"), file);
+    } catch (error) {
+      showStatus("library-status", error.message, true);
+    }
   }
 
   // 添付画面はプレビューや参照元のメモが上に重なっている間も保持する。
-  async function openAttachmentDetail(item) {
+  async function openAttachmentDetail(item, loadedFile) {
     closeDocumentMenu();
     const body = element("attachment-detail-body");
     attachmentDetail?.preview?.dispose();
@@ -508,7 +538,7 @@ export function startWorkspace() {
     showStatus("attachment-detail-index-status", "");
     if (!attachmentDialog.open) attachmentDialog.showModal();
     try {
-      const file = await request("/api/files/" + item.id);
+      const file = loadedFile ?? await request("/api/files/" + item.id);
       if (attachmentDetail !== view || !attachmentDialog.open) return;
       view.file = file;
       view.item = { ...item, ...file, trashedAt: item.trashedAt ?? file.trashedAt };
@@ -549,7 +579,7 @@ export function startWorkspace() {
   }
 
   // ゴミ箱のメモは本文を開かず、復元できるメニューを表示する。
-  async function openDocument(item, trigger = document.activeElement) {
+  async function openDocument(item, trigger = document.activeElement, loadedFile) {
     const format = Boolean(item.noteFormat) || ["text/plain", "text/markdown", "text/html"].includes(item.mimeType);
     if (format && item.trashedAt) {
       openDocumentMenu(item, trigger);
@@ -577,7 +607,7 @@ export function startWorkspace() {
     else showStatus("document-index-status", "");
     if (!documentDialog.open) documentDialog.showModal();
     try {
-      const view = await request("/api/files/" + item.id);
+      const view = loadedFile ?? await request("/api/files/" + item.id);
       if (opening !== documentOpening || !documentDialog.open) return;
       const note = view.noteFormat || (format && view.size > 0 && view.size <= inlineUploadBytes)
         ? await request("/api/notes/" + item.id).catch((error) => {
@@ -659,7 +689,7 @@ export function startWorkspace() {
     if (saved) {
       noteDraft.removedAttachments.add(file);
       if (!noteDraft.note.attachments.some((entry) => entry.path === file.path && !noteDraft.removedAttachments.has(entry))) {
-        if (noteDraft.format !== "text") richEditor.removeImage(file.path);
+        if (noteDraft.format !== "text") richEditor.removeImage(file.path, file.imageReferences);
       }
     } else {
       noteDraft.pendingFiles.splice(noteDraft.pendingFiles.indexOf(file), 1);
@@ -839,7 +869,7 @@ export function startWorkspace() {
     if (noteDraft.format === "text") {
       noteNodes(body, noteDraft.note.nodes, new Map(noteDraft.note.attachments.map((file) => [file.path, file])));
     } else {
-      richEditor.load(noteDraft.format, noteDraft.note.source ?? "");
+      richEditor.load(noteDraft.format, noteDraft.note.source ?? "", { answerLayout: noteDraft.note.preserveLayout });
     }
     updateEditorControls();
   }
@@ -869,6 +899,8 @@ export function startWorkspace() {
     noteParent.hidden = !activeDocumentDetails?.parentNotes?.length;
     noteInformation.hidden = !draft && !activeDocumentDetails;
     noteInformation.disabled = saving;
+    noteCopyLink.hidden = !activeDocumentDetails || !noteDraft?.note || !isNoteItem(activeDocument) || Boolean(activeDocument.trashedAt);
+    noteCopyLink.disabled = saving;
     element("document-draft-download").hidden = !draft;
     element("document-draft-download").disabled = saving;
     noteDownload.hidden = !activeDocumentDetails;
@@ -1321,7 +1353,7 @@ export function startWorkspace() {
   // 期限切れの場合でも原本の参照リンクを更新できるようにする。
   function setupDownload(link, result, statusId = link.id === "document-download" ? "document-menu-status" : "document-status") {
     link.href = result.downloadUrl;
-    link.download = result.fileName;
+    link.download = result.downloadFileName ?? result.fileName;
     link.onclick = async (event) => {
       if (Date.parse(result.expiresAt) > Date.now()) return;
       event.preventDefault();
@@ -1673,14 +1705,6 @@ export function startWorkspace() {
     if (registrationIndex === result && indexing(result)) void monitorIndex(result);
   }
 
-  // 検索で一致したページや発言の時刻を抜粋に添える。
-  function matchLocation(match) {
-    if (match.matchType) return `${match.startSeconds}〜${match.endSeconds}秒　`;
-    if (match.location?.page) return `PDF ${match.location.page}ページ　`;
-    if (match.location?.sheetName) return `${match.location.sheetName} シート ${match.location.cellRange}　`;
-    return "";
-  }
-
   // 検索結果も通常の一覧と同じ項目で並べ替えて表示する。
   function renderSearchMatches() {
     const sort = element("library-sort").value;
@@ -1874,6 +1898,21 @@ export function startWorkspace() {
     } else if (activeDocument && activeDocumentDetails) {
       openDocumentInformation({ item: activeDocument, trigger: noteInformation, details: Promise.resolve(activeDocumentDetails) });
     }
+  });
+  menuCopyLink.addEventListener("click", async () => {
+    const view = documentMenuView;
+    if (!view || menuCopyLink.hidden) return;
+    const copied = await copyNoteLink(view.item.id, menuCopyLink);
+    if (documentMenuView !== view || !documentMenu.matches(":popover-open")) return;
+    showStatus("document-menu-status", copied ? "リンクをコピーしました。" : "リンクをコピーできませんでした。", !copied);
+    positionDocumentMenu();
+  });
+  noteCopyLink.addEventListener("click", async () => {
+    const opening = documentOpening;
+    if (noteCopyLink.hidden || !activeDocument) return;
+    const copied = await copyNoteLink(activeDocument.id, noteCopyLink);
+    if (documentOpening !== opening || !documentDialog.open) return;
+    showStatus("document-status", copied ? "リンクをコピーしました。" : "リンクをコピーできませんでした。", !copied);
   });
   element("document-draft-download").addEventListener("click", () => {
     if (newDocument?.mode !== "text" || !noteDraft || newDocument.saving) return;
@@ -2116,7 +2155,7 @@ export function startWorkspace() {
         element("lock").hidden = false;
         if (showReceivedShare) void showReceivedShare();
         else element("query").focus();
-        refreshLibrary();
+        void refreshLibrary().then(openLinkedDocument);
       } catch (error) {
         webToken = "";
         showStatus("login-status", error.message, true);
@@ -2160,7 +2199,7 @@ export function startWorkspace() {
         });
       }
     }
-    refreshLibrary();
+    void refreshLibrary().then(openLinkedDocument);
     pollImports();
     void showReceivedShare?.();
   }

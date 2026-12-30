@@ -134,6 +134,30 @@ export async function describeLibraryMatches(env, url, matches) {
   return matches.map((match) => ({ ...match, ...metadata.get(match.id) }));
 }
 
+// 直接リンクからも、一覧と同じ編集可否とゴミ箱状態を使う。
+export async function linkedLibraryItem(env, id) {
+  const item = await env.DB.prepare(`
+    SELECT document.id IS NOT NULL AS manageable, item.trashed_at AS trashedAt,
+      document.name, document.mimeType
+    FROM library_items AS item
+    LEFT JOIN current_library_documents AS document ON document.id = item.id
+    WHERE item.id = ?
+  `).bind(id).first();
+  return item ?? { manageable: 0 };
+}
+
+// 同じゴミ箱操作を繰り返しても、最初に移した時刻を保つ。
+export async function setLibraryTrash(env, id, trashed) {
+  const row = await env.DB.prepare(`
+    UPDATE library_items
+    SET trashed_at = CASE WHEN ? THEN coalesce(trashed_at, ?) END
+    WHERE id = ? AND id IN (SELECT id FROM library_documents)
+    RETURNING trashed_at AS trashedAt
+  `).bind(trashed ? 1 : 0, Date.now(), id).first();
+  if (!row) throw new RequestError(404, "資料が見つかりません。");
+  return row.trashedAt;
+}
+
 // ラベルの保存とゴミ箱の操作は独立させ、同時操作で上書きしない。
 export async function updateLibraryItem(request, env, id) {
   let changes;
@@ -142,6 +166,10 @@ export async function updateLibraryItem(request, env, id) {
     changes = JSON.parse(new TextDecoder().decode(body));
   } catch {
     throw new RequestError(400, "変更内容を読み取れませんでした。");
+  }
+  if (typeof changes?.trashed === "boolean" && changes.label === undefined) {
+    await setLibraryTrash(env, id, changes.trashed);
+    return { id, metadataChanged: false };
   }
   const visible = "WHERE id = ? AND id IN (SELECT id FROM library_documents)";
   let statement;
@@ -154,12 +182,9 @@ export async function updateLibraryItem(request, env, id) {
          ELSE json_insert(${labels}, '$[#]', ?1) END`
       : `(SELECT coalesce(json_group_array(value), '[]') FROM json_each(${labels}) WHERE value <> ?1)`;
     statement = env.DB.prepare(`UPDATE library_items SET labels_override = ${change} ${visible}`).bind(label, id);
-  } else if (typeof changes?.trashed === "boolean" && changes.label === undefined) {
-    statement = env.DB.prepare("UPDATE library_items SET trashed_at = ? " + visible)
-      .bind(changes.trashed ? Date.now() : null, id);
   } else {
     throw new RequestError(400, "ラベル、またはゴミ箱の変更を一件ずつ指定してください。");
   }
   if (!(await statement.run()).meta.changes) throw new RequestError(404, "資料が見つかりません。");
-  return { id, metadataChanged: typeof changes.label === "string" };
+  return { id, metadataChanged: true };
 }

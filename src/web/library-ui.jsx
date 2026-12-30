@@ -1,8 +1,8 @@
 import { Button, Card, Chip } from "@heroui/react";
-import { useEffect, useRef, useState } from "react";
+import { useRef } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import { renderVideoThumbnail } from "./video-thumbnail.js";
+import { LibraryCardBody } from "./library-card.jsx";
 
 const roots = new WeakMap();
 
@@ -16,49 +16,18 @@ function renderRegion(container, contents) {
   flushSync(() => root.render(contents));
 }
 
-// 動画カードは可視範囲に入ったときだけ静止画を取得する。
-function LibraryVideoThumbnail({ id, url, expiresAt, videoUrl }) {
-  const target = useRef(null);
-  const canvas = useRef(null);
-  const [ready, setReady] = useState(false);
-  useEffect(() => {
-    setReady(false);
-    const controller = new AbortController();
-    renderVideoThumbnail(target.current, canvas.current,
-      (signal) => videoUrl({ id, downloadUrl: url, expiresAt }, signal), controller.signal).then(() => {
-      if (!controller.signal.aborted) setReady(true);
-    }).catch(() => {});
-    return () => controller.abort();
-  }, [id, url, expiresAt, videoUrl]);
-  return (
-    <span ref={target} className="card-video card-image" aria-hidden="true">
-      <svg className="ui-icon" hidden={ready}><use href="#icon-play" /></svg>
-      <canvas ref={canvas} hidden={!ready} />
-    </span>
-  );
-}
-
 // 本文、サムネイル、ラベルを一覧に表示する。
 function LibraryCard({ item, formatLocation, imageUrl, videoUrl, onOpen, onMenu }) {
-  const note = item.noteFormat || ["text/plain", "text/markdown", "text/html"].includes(item.mimeType);
   const menuButton = useRef(null);
-  const thumbnail = item.thumbnailKind === "video" ? (
-    <LibraryVideoThumbnail id={item.thumbnailId} url={item.thumbnail} expiresAt={item.thumbnailExpiresAt} videoUrl={videoUrl} />
-  ) : item.thumbnail && <img className="card-image" src={imageUrl(item.thumbnail)} alt="" loading="lazy" />;
   return (
     <Card render={(props) => <li {...props} />} className="library-card" onClick={(event) => {
       if (!event.target.closest("button, a, summary")) onOpen(item, menuButton.current);
     }}>
-      <div>
-        <h3>
-          <Button variant="ghost" className="card-content" onPress={(event) => onOpen(item, event.target)}
-            aria-label={!item.excerpt && thumbnail ? item.name + " を開く" : undefined}>
-            {thumbnail}
-            {item.excerpt ? <span className="card-excerpt">{formatLocation(item)}{item.excerpt}</span>
-              : !thumbnail && (note ? "メモを開く" : "資料を開く")}
-          </Button>
-        </h3>
-      </div>
+      <LibraryCardBody item={item} formatLocation={formatLocation} imageUrl={imageUrl} videoUrl={videoUrl}
+        renderOpen={(children, label) => (
+          <Button variant="ghost" className="card-content" aria-label={label}
+            onPress={(event) => onOpen(item, event.target)}>{children}</Button>
+        )} />
       <div className="card-actions">
         {item.labels.length > 0 && (
           <div className="label-chips">

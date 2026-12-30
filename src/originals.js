@@ -146,13 +146,21 @@ export async function signedOriginalLink(env, baseUrl, id) {
 
 // 原本の取得に必要な情報を返す。
 export async function describeOriginal(env, baseUrl, object) {
+  const downloadFileName = originalDownloadName(object);
   return {
     id: object.key,
     fileName: object.customMetadata.fileName,
     mimeType: object.customMetadata.mimeType,
     size: object.size,
+    ...(downloadFileName !== object.customMetadata.fileName ? { downloadFileName } : {}),
     ...await signedOriginalLink(env, baseUrl, object.key),
   };
+}
+
+// 回答のタイトルは維持し、ダウンロード時にMarkdownの拡張子を付ける。
+function originalDownloadName(object) {
+  const { fileName, notePresentation } = object.customMetadata;
+  return notePresentation === "markdown" && !/\.m(?:d|arkdown)$/i.test(fileName) ? fileName + ".md" : fileName;
 }
 
 // 検証済みの期限付きリンクだけに原本を返し、ブラウザ内での実行を避ける。
@@ -168,10 +176,12 @@ export async function downloadOriginal(env, url, id, request) {
     "HMAC", await signingKey(env), Uint8Array.fromHex(signature), payload,
   );
   if (!valid) throw new RequestError(403, "原本リンクが無効か期限切れです。");
-  if (url.searchParams.get("preview") === "1") return previewOriginal(env, id, request);
+  if (url.searchParams.get("preview") === "1") {
+    return previewOriginal(env, id, request, url.searchParams.get("thumbnail") === "1");
+  }
   const object = await env.ORIGINALS.get(id);
   if (!object) throw new RequestError(404, "原本が見つかりません。");
-  const name = encodeURIComponent(object.customMetadata.fileName)
+  const name = encodeURIComponent(originalDownloadName(object))
     .replace(/['()*]/g, (character) => "%" + character.charCodeAt(0).toString(16));
   return new Response(object.body, {
     headers: {
@@ -195,7 +205,7 @@ function previewByteRange(header, size) {
 }
 
 // 署名を検証した原本のうち、PDFとメディアだけをインラインで返す。
-async function previewOriginal(env, id, request) {
+async function previewOriginal(env, id, request, thumbnail) {
   const metadata = await env.ORIGINALS.head(id);
   if (!metadata) throw new RequestError(404, "原本が見つかりません。");
   const { fileName, mimeType: storedType } = metadata.customMetadata;
@@ -219,6 +229,8 @@ async function previewOriginal(env, id, request) {
     "content-security-policy": "frame-ancestors 'none'",
     "x-content-type-options": "nosniff",
   });
+  // 署名済みPDFのサムネイルは、ChatGPTのフレームから本文を取得して描画する。
+  if (kind === "pdf" && thumbnail) headers.set("access-control-allow-origin", "*");
   const range = request.method === "GET" && !request.headers.has("if-range")
     ? previewByteRange(request.headers.get("range"), size) : null;
   if (range?.length === 0) {

@@ -12,8 +12,10 @@ import { semanticEnabled } from "./workers-ai.js";
 import { consumeImportQueue, handleNoteImport, recoverBackgroundImports } from "./note-import.js";
 import { importReference } from "./imported-notes.js";
 import { parentNotes } from "./note-attachments.js";
-import { loadWebNote, saveNoteEdit, saveWebNote } from "./web-notes.js";
-import { describeLibraryMatches, listLibrary, syncLibrary, updateLibraryItem } from "./library.js";
+import { loadWebNote, originalFormat, saveMcpNote, saveNoteEdit, saveWebNote } from "./web-notes.js";
+import { describeLibraryMatches, linkedLibraryItem, listLibrary, setLibraryTrash, syncLibrary, updateLibraryItem } from "./library.js";
+import { DOCUMENT_ID, documentLink } from "./document-link.js";
+import { numberedSearchResults, searchResultText, SEARCH_UI, searchUiResource, searchUiResults } from "./mcp-search-ui.js";
 import { catalogStatement } from "./library-store.js";
 import { abortWebUpload, finishWebUpload, startWebUpload, webUploadLimit, writeWebUploadPart } from "./web-uploads.js";
 import { saveSharedItem } from "./shared-registration.js";
@@ -31,6 +33,8 @@ import webStyles from "../dist/web/app.css.txt";
 import pdfWorker from "../dist/web/pdf-worker.js.txt";
 import pdfAssetData from "../dist/web/pdf-assets.json.txt";
 import shareWorker from "../dist/web/share-worker.js.txt";
+import searchWidgetScript from "../dist/web/mcp-search.js.txt";
+import buildVersion from "../dist/web/build-version.txt";
 
 // ホーム画面に追加するときのアプリ名、表示形式、アイコンを配信する。
 const webAppManifest = {
@@ -73,8 +77,9 @@ const webAppAssets = {
 
 // PDFの描画用データは、ビルドで同梱したファイルだけを返す。
 const pdfAssets = JSON.parse(pdfAssetData);
-function servePdfAsset(name) {
+function servePdfAsset(name, crossOrigin = false) {
   const headers = { "cache-control": "no-cache", "x-content-type-options": "nosniff" };
+  if (crossOrigin) headers["access-control-allow-origin"] = "*";
   if (name === "worker") {
     headers["content-type"] = "text/javascript; charset=utf-8";
     headers["content-security-policy"] = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'";
@@ -86,11 +91,37 @@ function servePdfAsset(name) {
   return new Response(Uint8Array.fromBase64(pdfAssets[name]), { headers });
 }
 
-// 原本IDとして受け付けるR2キーの形式。
-const ORIGINAL_ID = /^(?:[a-f0-9]{32}|[a-f0-9]{64})$/;
-
 // 添付の受け渡しに使用するSitesのMCPバージョン。
 const MCP_VERSION = "2026-07-28";
+
+// MCP 2026-07-28の一覧とリソース応答は、利用者間で共有せず毎回更新する。
+const MCP_RESPONSE_CACHE = { ttlMs: 0, cacheScope: "private" };
+
+// 複数の検索で集めた候補から、一度に表示する資料数の上限。
+const MAX_RENDERED_SEARCH_RESULTS = 50;
+// 検索一回の上限と、両方の画面で使う検索条件。
+const SEARCH_RESULT_LIMIT = 10;
+const SEARCH_MODES = ["text", "semantic", "hybrid"];
+const SEARCH_PARAMETERS = {
+  query: { type: "string", maxLength: 120 },
+  mode: { type: "string", enum: SEARCH_MODES },
+};
+
+// Webと同じ本文サイズを、JSONでエスケープされた場合も受け付ける。
+const MCP_REQUEST_BYTES = 1024 * 1024;
+
+// ChatGPTのファイル引数に共通の形式。
+const MCP_FILE_INPUT = {
+  type: "object",
+  properties: {
+    download_url: { type: "string" },
+    file_id: { type: "string" },
+    mime_type: { type: "string" },
+    file_name: { type: "string" },
+  },
+  required: ["download_url", "file_id"],
+  additionalProperties: false,
+};
 
 // ChatGPTに公開するツールの定義。
 const TOOLS = [
@@ -102,22 +133,47 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        file: {
-          type: "object",
-          properties: {
-            download_url: { type: "string" },
-            file_id: { type: "string" },
-            mime_type: { type: "string" },
-            file_name: { type: "string" },
-          },
-          required: ["download_url", "file_id"],
-          additionalProperties: false,
-        },
+        file: MCP_FILE_INPUT,
       },
       required: ["file"],
       additionalProperties: false,
     },
     _meta: { "openai/fileParams": ["file"] },
+  },
+  {
+    name: "register_note",
+    title: "メモ本文を登録する",
+    description: "指定の本文を新規メモとして保存します。ChatGPTの回答をコピーしたMarkdownが提示された場合は format に markdown を指定し、その全文を body に渡してください。見出し、表、番号、改行、画像URL、出典リンクを要約・補正・書き換えしないでください。本文中の images.openai.com の配信画像は登録時に取得します。それ以外の同梱画像は、本文で参照される原本ファイルを images に、対応する相対パスを image_paths に渡します。コピーした原文や必要な画像が得られない場合はユーザーに元データを求めてください。登録後はWebリンクを案内してください。",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    inputSchema: {
+      type: "object",
+      properties: {
+        title: { type: "string", minLength: 1, maxLength: 120 },
+        body: { type: "string", minLength: 1, maxLength: 128 * 1024 },
+        format: { type: "string", enum: ["text", "markdown"], description: "指定したChatGPT回答は markdown、従来のテキストメモは text。" },
+        images: { type: "array", maxItems: 12, items: MCP_FILE_INPUT },
+        image_paths: {
+          type: "array", maxItems: 12,
+          items: { type: "string", minLength: 1, maxLength: 512 },
+          description: "images と同じ順序で、本文の画像参照に使う相対パス。",
+        },
+      },
+      required: ["title", "body"],
+      additionalProperties: false,
+    },
+    _meta: { "openai/fileParams": ["images"] },
+  },
+  {
+    name: "trash_note",
+    title: "メモをゴミ箱へ移す",
+    description: "ユーザーが削除を指定したメモ一件をゴミ箱へ移します。メモの原本IDを指定してください。タイトルだけ指定されたときは検索で対象を特定し、複数候補があればユーザーに確認してください。移動したメモはMitamaPokke Webのゴミ箱から復元できます。",
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: "object",
+      properties: { id: { type: "string", pattern: DOCUMENT_ID.source } },
+      required: ["id"],
+      additionalProperties: false,
+    },
   },
   {
     name: "get_original",
@@ -126,7 +182,7 @@ const TOOLS = [
     annotations: { readOnlyHint: true, openWorldHint: false },
     inputSchema: {
       type: "object",
-      properties: { id: { type: "string", pattern: ORIGINAL_ID.source } },
+      properties: { id: { type: "string", pattern: DOCUMENT_ID.source } },
       required: ["id"],
       additionalProperties: false,
     },
@@ -134,13 +190,17 @@ const TOOLS = [
   {
     name: "search_originals",
     title: "登録済みの資料を検索する",
-    description: "登録済み資料を検索します。意味検索はテキスト、PDF、Excel、画像、音声・動画の発言と場面を横断します。原本リンクに加え、文書のページやセル範囲、音声・動画の該当時刻を返します。",
+    description: "ユーザーが入力した検索語を query にそのまま渡してください。検索方式の指定がなければ mode を省略します。複数の検索語が明示された場合は、先頭を query に、残りを additional_searches に入れて一度だけ呼び出してください。Webと同じ検索結果を全件ウィジェットに表示します。回答に資料を引用する場合は、返された番号とWebリンクを使ってください。",
     annotations: { readOnlyHint: true, openWorldHint: true },
+    _meta: { ui: { resourceUri: SEARCH_UI.uri } },
     inputSchema: {
       type: "object",
       properties: {
-        query: { type: "string", maxLength: 120 },
-        mode: { type: "string", enum: ["text", "semantic", "hybrid"] },
+        ...SEARCH_PARAMETERS,
+        additional_searches: {
+          type: "array", maxItems: MAX_RENDERED_SEARCH_RESULTS - 1,
+          items: { type: "object", properties: SEARCH_PARAMETERS, required: ["query"], additionalProperties: false },
+        },
       },
       required: ["query"],
       additionalProperties: false,
@@ -238,7 +298,7 @@ function authorizedMcp(request, env) {
 
 // 原本の存在を確かめてメタデータを返す。
 async function requireOriginal(env, id) {
-  if (typeof id !== "string" || !ORIGINAL_ID.test(id)) {
+  if (typeof id !== "string" || !DOCUMENT_ID.test(id)) {
     throw new RequestError(400, "正しい原本IDを指定してください。");
   }
   const object = await env.ORIGINALS.head(id);
@@ -267,6 +327,13 @@ async function originalIndexStatuses(env, object, context) {
   return searchStatuses(env, object.key, true);
 }
 
+// スマホから受け取ったデータを保存し、登録結果を返す。
+async function registerSharedItem(request, env, context, iphone = false) {
+  const object = await saveSharedItem(request, env, iphone);
+  const statuses = await originalIndexStatuses(env, object, context);
+  return Response.json({ id: object.key, ...statuses }, { status: 201, headers: { "cache-control": "no-store" } });
+}
+
 // 原本を保存した後で索引化を受け付ける。
 async function acceptRegistration(env, context, url, object) {
   return describeRegistration(env, url, object, await originalIndexStatuses(env, object, context));
@@ -288,13 +355,18 @@ async function registerAttachment(env, context, url, file) {
   return acceptRegistration(env, context, url, saved);
 }
 
-// 検索結果に現在も取得できる原本へのリンクを付ける。
-async function searchOriginals(env, url, args, includeLibrary = false) {
+// WebとMCPの検索語を検証し、指定がなければ同じ方式を使う。
+function searchParameters(env, args) {
   const query = validateSearchQuery(args?.query);
   const mode = args?.mode ?? (semanticEnabled(env) ? "hybrid" : "text");
-  if (!["text", "semantic", "hybrid"].includes(mode)) {
+  if (!SEARCH_MODES.includes(mode)) {
     throw new RequestError(400, "検索方式を指定できません。");
   }
+  return { query, mode };
+}
+
+// 検索結果に現在も取得できる原本へのリンクを付ける。
+async function searchOriginals(env, url, { query, mode }, includeLibrary = false) {
   const exact = mode === "semantic" ? [] : await findIndexedText(env, query);
   let semantic = [];
   let semanticUnavailable = false;
@@ -324,7 +396,7 @@ async function resolveSearchLinks(env, url, matches) {
   for (const match of matches) {
     if (!unique.has(match.id)) unique.set(match.id, match);
   }
-  const results = await Promise.all([...unique.values()].slice(0, 10).map(async ({
+  const results = await Promise.all([...unique.values()].slice(0, SEARCH_RESULT_LIMIT).map(async ({
     id, excerpt, startSeconds, endSeconds, matchType, location,
   }) => {
     const object = await env.ORIGINALS.head(id);
@@ -337,11 +409,42 @@ async function resolveSearchLinks(env, url, matches) {
   return results.filter(Boolean);
 }
 
+// 全件を取得して同じ資料の重複だけを除き、回答とカードへ同じ結果を渡す。
+async function searchForWidget(env, url, searches) {
+  if (!Array.isArray(searches) || !searches.length || searches.length > MAX_RENDERED_SEARCH_RESULTS) {
+    throw new RequestError(400, "表示する検索語と検索方式を確認してください。");
+  }
+  const conditions = searches.map((search) => searchParameters(env, search));
+  const checked = new Map();
+  const matches = new Map();
+  let semanticUnavailable = false;
+  for (const condition of conditions) {
+    const key = JSON.stringify(condition);
+    if (checked.has(key)) continue;
+    checked.set(key, condition);
+    const search = await searchOriginals(env, url, condition, true);
+    semanticUnavailable ||= Boolean(search.semanticUnavailable);
+    for (const item of search.results) {
+      if (!matches.has(item.id)) matches.set(item.id, { ...item, title: item.name });
+      if (matches.size >= MAX_RENDERED_SEARCH_RESULTS) break;
+    }
+    if (matches.size >= MAX_RENDERED_SEARCH_RESULTS) break;
+  }
+  const results = numberedSearchResults(env, url, [...matches.values()]);
+  return {
+    structuredContent: { results, search: conditions[0], ...(semanticUnavailable ? { semanticUnavailable } : {}) },
+    content: [{ type: "text", text: searchResultText(results) }],
+    _meta: {
+      searchResults: await searchUiResults(env, url, results), searches: [...checked.values()], semanticUnavailable, buildVersion,
+    },
+  };
+}
+
 // SitesのステートレスJSON-RPCを処理する。
 async function handleMcp(request, env, context, url, accessMode) {
   let message;
   try {
-    message = JSON.parse(new TextDecoder().decode(await readBounded(request.body, 32 * 1024)));
+    message = JSON.parse(new TextDecoder().decode(await readBounded(request.body, MCP_REQUEST_BYTES)));
   } catch (error) {
     if (error instanceof RequestError) throw error;
     return Response.json({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Invalid JSON" } });
@@ -351,19 +454,30 @@ async function handleMcp(request, env, context, url, accessMode) {
   }
   if (!Object.hasOwn(message, "id")) return new Response(null, { status: 202 });
   const reply = (result) => Response.json({ jsonrpc: "2.0", id: message.id, result });
+  const invalidParams = (text) => Response.json({
+    jsonrpc: "2.0", id: message.id, error: { code: -32602, message: text },
+  });
+  const capabilities = { tools: {}, resources: {} };
   switch (message.method) {
     case "server/discover":
-      return reply({ supportedVersions: [MCP_VERSION], capabilities: { tools: {} } });
+      return reply({ supportedVersions: [MCP_VERSION], capabilities, ...MCP_RESPONSE_CACHE });
     case "initialize":
       return reply({
         protocolVersion: MCP_VERSION,
-        capabilities: { tools: {} },
+        capabilities,
         serverInfo: { name: "MitamaPokke", version: "0.1.0" },
       });
     case "ping":
       return reply({});
     case "tools/list":
-      return reply({ tools: TOOLS });
+      return reply({ tools: TOOLS, ...MCP_RESPONSE_CACHE });
+    case "resources/list":
+      return reply({ resources: [SEARCH_UI], ...MCP_RESPONSE_CACHE });
+    case "resources/read": {
+      const resource = searchUiResource(env, url, message.params?.uri);
+      if (!resource) return invalidParams("Unknown resource");
+      return reply({ resultType: "complete", contents: [resource], ...MCP_RESPONSE_CACHE });
+    }
     case "tools/call": {
       if (!accessMode && !authorizedMcp(request, env)) {
         return new Response(null, { status: 401 });
@@ -374,18 +488,50 @@ async function handleMcp(request, env, context, url, accessMode) {
           case "register_attachment":
             result = await registerAttachment(env, context, url, message.params.arguments?.file);
             break;
+          case "register_note": {
+            const { note, attachments } = await saveMcpNote(message.params.arguments, env);
+            await Promise.all(attachments.map((attachment) => scheduleSearchIndex(env, context, attachment)));
+            const item = await linkedLibraryItem(env, note.key);
+            result = {
+              ...await acceptRegistration(env, context, url, note),
+              title: item.name || note.customMetadata.fileName,
+              webUrl: documentLink(env.PUBLIC_BASE_URL || url, note.key),
+              trashedAt: item.trashedAt ?? null,
+            };
+            break;
+          }
+          case "trash_note": {
+            const note = await requireOriginal(env, message.params.arguments?.id);
+            if (!originalFormat(note)) throw new RequestError(400, "削除対象のメモを指定してください。");
+            const trashedAt = await setLibraryTrash(env, note.key, true);
+            result = {
+              id: note.key, title: note.customMetadata.fileName, trashedAt,
+              webUrl: new URL("/", env.PUBLIC_BASE_URL || url).href,
+              message: "メモをゴミ箱に移しました。Webのゴミ箱から復元できます。",
+            };
+            break;
+          }
           case "get_original": {
             const object = await requireOriginal(env, message.params.arguments?.id);
             result = await describeRegistration(env, url, object, await originalIndexStatuses(env, object));
             break;
           }
-          case "search_originals":
-            result = await searchOriginals(env, url, message.params.arguments);
-            break;
+          case "search_originals": {
+            const args = message.params.arguments;
+            const additional = args?.additional_searches ?? [];
+            if (!Array.isArray(additional) || additional.length >= MAX_RENDERED_SEARCH_RESULTS) {
+              throw new RequestError(400, "追加の検索条件を確認してください。");
+            }
+            return reply(await searchForWidget(env, url, [args, ...additional]));
+          }
+          case "render_search_results": {
+            // 以前のツール定義から呼ばれた場合も、検索条件の全件を表示する。
+            const searches = message.params.arguments?.searches;
+            if (!searches) throw new RequestError(400, "検索語を指定して検索をやり直してください。");
+            return reply(await searchForWidget(env, url, searches));
+          }
           default:
-            return Response.json({
-              jsonrpc: "2.0", id: message.id, error: { code: -32602, message: "Unknown tool" },
-            });
+            return invalidParams("Unknown tool");
         }
         return reply({ structuredContent: result, content: [{ type: "text", text: JSON.stringify(result) }] });
       } catch (error) {
@@ -415,10 +561,29 @@ export default {
     try {
       const id = url.pathname.slice("/files/".length);
       if ((request.method === "GET" || (request.method === "HEAD" && url.searchParams.get("preview") === "1"))
-          && url.pathname.startsWith("/files/") && ORIGINAL_ID.test(id)) {
+          && url.pathname.startsWith("/files/") && DOCUMENT_ID.test(id)) {
         return await downloadOriginal(env, url, id, request);
       }
+      // ウィジェットのコードとPDFの描画用データを、会話内の別オリジンから読み込めるようにする。
+      if (request.method === "GET" && url.pathname === "/files/mcp-preview/search.js") {
+        return new Response(searchWidgetScript, { headers: {
+          "content-type": "text/javascript; charset=utf-8", "access-control-allow-origin": "*",
+          "cache-control": "no-cache", "x-content-type-options": "nosniff",
+        } });
+      }
+      if (request.method === "GET" && url.pathname === "/files/mcp-preview/pdf") {
+        return servePdfAsset(url.searchParams.get("asset"), true);
+      }
       const accessMode = usesCloudflareAccess(env);
+      // iPhone専用の入口はAccessと登録専用トークンの両方で保護する。
+      if (request.method === "POST" && url.pathname === "/api/share/iphone" && accessMode && url.protocol === "https:") {
+        if (!context.access || !matchesBearer(request, env.IPHONE_SHARE_INGEST_TOKEN)) {
+          return Response.json({ error: "ミタマポッケに送る認証情報を確認してください。" }, {
+            status: 401, headers: { "cache-control": "no-store" },
+          });
+        }
+        return await registerSharedItem(request, env, context, true);
+      }
       // ログイン前のページにも、本体と共通のスタイルとロゴを配信する。
       if (accessMode && request.method === "GET") {
         if (url.pathname === "/ui.css") return new Response(webStyles, {
@@ -498,9 +663,7 @@ export default {
       if (request.method === "POST" && url.pathname === "/api/share" && shareAvailable) {
         const shortcutAuthorized = !accessMode && url.protocol === "https:" && matchesBearer(request, env.SHARE_INGEST_TOKEN);
         if (!shortcutAuthorized && !httpAuthorized) return new Response(null, { status: 401 });
-        const object = await saveSharedItem(request, env);
-        const statuses = await originalIndexStatuses(env, object, context);
-        return Response.json({ id: object.key, ...statuses }, { status: 201, headers: { "cache-control": "no-store" } });
+        return await registerSharedItem(request, env, context);
       }
       if (url.pathname.startsWith("/api/keep/") || /^\/api\/imports(?:\/|$)/.test(url.pathname)) {
         if (!httpAuthorized) return new Response(null, { status: 401 });
@@ -596,7 +759,7 @@ export default {
         } catch {
           throw new RequestError(400, "検索語をJSONで指定してください。");
         }
-        return Response.json(await searchOriginals(env, url, args, args?.includeLibrary === true), {
+        return Response.json(await searchOriginals(env, url, searchParameters(env, args), args?.includeLibrary === true), {
           headers: { "cache-control": "no-store" },
         });
       }
@@ -621,7 +784,11 @@ export default {
       if (request.method === "GET" && originalRoute) {
         if (!httpAuthorized) return new Response(null, { status: 401 });
         const object = await requireOriginal(env, originalRoute[1]);
-        return Response.json(await describeRegistration(env, url, object, await originalIndexStatuses(env, object)), {
+        const result = await describeRegistration(env, url, object, await originalIndexStatuses(env, object));
+        if (url.searchParams.get("web") === "1") {
+          result.webItem = await linkedLibraryItem(env, object.key);
+        }
+        return Response.json(result, {
           headers: { "cache-control": "no-store" },
         });
       }

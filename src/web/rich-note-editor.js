@@ -10,6 +10,7 @@ import { Compartment, EditorState } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import { html } from "@codemirror/lang-html";
 import { markdown } from "@codemirror/lang-markdown";
+import { noteImagePath } from "../note-image-path.js";
 import { projectRichNote, safeNoteLink } from "./rich-note-content.js";
 
 // リスト・表・コードブロック固有のTab操作を優先し、通常の段落では字下げする。
@@ -96,6 +97,7 @@ export function setupRichNoteEditor({ host, onChange, resolveImage }) {
   let visualSource;
   let projection;
   let editable = false;
+  let preserveLayout = false;
   let syncing = false;
 
   // HTMLの編集では、文書全体の外枠と元の画像参照を本文に戻す。
@@ -126,7 +128,7 @@ export function setupRichNoteEditor({ host, onChange, resolveImage }) {
   }
 
   function updateControls() {
-    const locked = !editable || Boolean(projection?.sourceOnly);
+    const locked = !editable || preserveLayout || Boolean(projection?.sourceOnly);
     editor?.setEditable(!locked, false);
     sourceEditor?.dispatch({ effects: readOnly.reconfigure([
       EditorState.readOnly.of(!editable), EditorView.editable.of(editable),
@@ -134,17 +136,46 @@ export function setupRichNoteEditor({ host, onChange, resolveImage }) {
     const visualMode = mode === "visual";
     visual.hidden = !visualMode;
     code.hidden = visualMode;
-    toolbar.hidden = !visualMode;
-    headingSelect.hidden = !visualMode;
+    toolbar.hidden = !visualMode || preserveLayout;
+    headingSelect.hidden = !visualMode || preserveLayout;
     headingSelect.disabled = locked;
     updateHeading(editor);
     if (locked || !visualMode) closeFormatMenus();
-    notice.hidden = !visualMode || !projection?.sourceOnly;
+    notice.hidden = preserveLayout || !visualMode || !projection?.sourceOnly;
     for (const button of buttons) button.setAttribute("aria-pressed", String(button.dataset.richMode === mode));
     for (const button of controls.querySelectorAll("[data-rich-command], [data-rich-menu-trigger]")) button.disabled = locked;
   }
 
   function syncVisual() {
+    if (preserveLayout) {
+      // 元の配置を保つ回答は、編集用エディターを通さず同じ本文欄に表示する。
+      if (visualSource === source && projection) return;
+      projection = projectRichNote(source, format, { preserveLayout: true });
+      visualSource = source;
+      visual.classList.add("note-answer-display");
+      visual.tabIndex = -1;
+      visual.innerHTML = projection.html;
+      for (const image of visual.querySelectorAll("img[data-note-src]")) {
+        const url = resolveImage(image.dataset.noteSrc);
+        if (url) image.src = url;
+      }
+      for (const link of visual.querySelectorAll("a[href]")) {
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        // コピーで文字リンクになった画像を、添付がある場合だけその位置に表示する。
+        const reference = link.getAttribute("href");
+        const url = resolveImage(reference, true);
+        if (url && !link.querySelector("img")) {
+          const image = document.createElement("img");
+          image.dataset.noteSrc = reference;
+          image.dataset.noteLinkedImage = "";
+          image.alt = link.textContent;
+          image.src = url;
+          link.replaceChildren(image);
+        }
+      }
+      return;
+    }
     if (visualSource === source && editor) return;
     projection = projectRichNote(source, format);
     visualSource = source;
@@ -202,7 +233,8 @@ export function setupRichNoteEditor({ host, onChange, resolveImage }) {
   }
 
   function focus() {
-    if (mode === "visual") editor?.commands.focus();
+    if (mode === "visual" && preserveLayout) visual.focus();
+    else if (mode === "visual") editor?.commands.focus();
     else sourceEditor?.focus();
   }
 
@@ -326,11 +358,15 @@ export function setupRichNoteEditor({ host, onChange, resolveImage }) {
   });
 
   return {
-    load(nextFormat, value, { preserveMode = false } = {}) {
+    load(nextFormat, value, { preserveMode = false, answerLayout = false } = {}) {
       closeFormatMenus();
       editor?.destroy();
       sourceEditor?.destroy();
       editor = sourceEditor = undefined;
+      visual.replaceChildren();
+      visual.classList.remove("note-answer-display");
+      visual.removeAttribute("tabindex");
+      preserveLayout = answerLayout;
       format = nextFormat;
       source = value;
       visualSource = undefined;
@@ -346,14 +382,16 @@ export function setupRichNoteEditor({ host, onChange, resolveImage }) {
       updateControls();
     },
     source() { return source; },
-    removeImage(path) {
-      if (!editor) return;
+    removeImage(path, references = []) {
+      if (!editor && !preserveLayout) return;
       syncVisual();
       const encoded = path.split("/").map(encodeURIComponent).join("/");
-      const matches = src => src === path || src === encoded;
-      if (projection.sourceOnly) {
+      const matches = src => preserveLayout ? noteImagePath(src) === path : src === path || src === encoded;
+      if (preserveLayout || projection.sourceOnly) {
         for (const image of visual.querySelectorAll("img[data-note-src]")) {
-          if (matches(image.dataset.noteSrc)) image.removeAttribute("src");
+          if (!matches(image.dataset.noteSrc) && !references.includes(image.dataset.noteSrc.trim())) continue;
+          if (Object.hasOwn(image.dataset, "noteLinkedImage")) image.replaceWith(image.alt);
+          else image.removeAttribute("src");
         }
         return;
       }
@@ -374,6 +412,10 @@ export function setupRichNoteEditor({ host, onChange, resolveImage }) {
     convert(nextFormat) {
       if (nextFormat === format) return source;
       syncVisual();
+      if (preserveLayout) {
+        if (nextFormat === "text") return visual.innerText;
+        return projection.html.replace(/(<img\b[^>]*?)\sdata-note-src=/gi, "$1 src=");
+      }
       if (nextFormat === "markdown") return editor.getMarkdown();
       if (nextFormat === "html") return visualHtml();
       return editor.getText({ blockSeparator: "\n" });
@@ -384,6 +426,10 @@ export function setupRichNoteEditor({ host, onChange, resolveImage }) {
       editor?.destroy();
       sourceEditor?.destroy();
       editor = sourceEditor = undefined;
+      if (preserveLayout) visual.replaceChildren();
+      visual.classList.remove("note-answer-display");
+      visual.removeAttribute("tabindex");
+      preserveLayout = false;
       projection = undefined;
       source = "";
     },
