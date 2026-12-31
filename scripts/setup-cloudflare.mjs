@@ -7,7 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs, stripVTControlCharacters, styleText } from "node:util";
 import { webOAuthProviders } from "../src/web-oauth-providers.js";
-import { checkIphoneSigning, setupIphoneSharing } from "./setup-iphone-sharing.mjs";
+import { checkIphoneSigning, setupIphoneSharing, verifyIphoneShareOrigin } from "./setup-iphone-sharing.mjs";
 
 // セットアップ用の設定とシークレットは既存のWrangler設定から独立させる。
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -529,6 +529,7 @@ export default defineConfig({
   state.ownerLoginDeployed = true;
   state.ownerOAuthLinkingDeployed = true;
   state.backgroundImportsDeployed = true;
+  state.libraryRevisionDeployed = true;
   if (secrets.IPHONE_SHARE_INGEST_TOKEN) state.iphoneSharingDeployed = true;
   state.mcpOAuthCloudflareId = cloudflareId;
   state.webOAuthProviderBindings = providers.map(({ key, id }) => [key, id]);
@@ -918,6 +919,7 @@ try {
   }
   saveState();
   childEnv.CLOUDFLARE_ACCOUNT_ID = await selectAccount();
+  if (options["iphone-share"] && state.host) verifyIphoneShareOrigin(state, cfCommand);
   await checkRequirements();
   const identityProviders = items(cfCommand(["zero-trust", "identity-providers", "list"]), "identityProviders");
   const cloudflareProvider = cloudflareIdentityProvider(identityProviders);
@@ -927,7 +929,8 @@ try {
   if (!state.host) {
     await provisionData();
     await deployWorker(webProviders, cloudflareProvider.id);
-  } else if (!state.backgroundImportsDeployed || !state.ownerOAuthLinkingDeployed || state.mcpOAuthCloudflareId !== cloudflareProvider.id
+  } else if (!state.backgroundImportsDeployed || !state.libraryRevisionDeployed || !state.ownerOAuthLinkingDeployed
+      || state.mcpOAuthCloudflareId !== cloudflareProvider.id
       || (options["iphone-share"] && !state.iphoneSharingDeployed)
       || JSON.stringify(state.webOAuthProviderBindings) !== JSON.stringify(currentProviderBindings)) {
     section("🗄️", "既存データベースの更新", "Update the existing database");

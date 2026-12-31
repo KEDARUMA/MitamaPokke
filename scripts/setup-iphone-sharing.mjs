@@ -87,10 +87,15 @@ function attachment(value) {
 }
 
 // ショートカットのテキスト欄に定数や変数を置く。
-function text(string = "", reference) {
+function text(string = "", ...parts) {
   const value = { string };
-  if (reference) {
-    value.attachmentsByRange = { [`{${string.length}, 1}`]: reference };
+  for (const part of parts) {
+    if (typeof part === "string") {
+      value.string += part;
+      continue;
+    }
+    value.attachmentsByRange ??= {};
+    value.attachmentsByRange[`{${value.string.length}, 1}`] = part;
     value.string += "\ufffc";
   }
   return { WFSerializationType: "WFTextTokenString", Value: value };
@@ -107,22 +112,23 @@ function block(name, id, mode, parameters = {}) {
   return action(name, { GroupingIdentifier: id, WFControlFlowMode: mode, ...parameters });
 }
 
-// サーバーからIDが返らないときは応答を出して処理を止める。
-function showFailureIfNeeded(request) {
+// サーバーから必要な値が返らないときは応答を出して処理を止める。
+function checkShareResponse(request, key = "id") {
   const response = output(request, "Contents of URL");
   const parsed = action("detect.dictionary", { WFInput: attachment(response) });
   const saved = action("getvalueforkey", {
-    WFInput: attachment(output(parsed, "Dictionary")), WFDictionaryKey: "id", WFGetDictionaryValueType: "Value",
+    WFInput: attachment(output(parsed, "Dictionary")), WFDictionaryKey: key, WFGetDictionaryValueType: "Value",
   });
   const condition = uuid();
-  return [parsed, saved, block("conditional", condition, 0, {
-    WFCondition: 101,
-    WFInput: { Type: "Variable", Variable: attachment(output(saved, "Dictionary Value")) },
-  }), action("showresult", { Text: text("保存できませんでした。公開版からの応答\n", response) }),
-  action("exit"), block("conditional", condition, 2)];
+  const value = output(saved, "Dictionary Value");
+  return { value, steps: [
+    parsed, saved, block("conditional", condition, 0, { WFCondition: 101, WFInput: { Type: "Variable", Variable: attachment(value) } }),
+    action("showresult", { Text: text("保存できませんでした。公開版からの応答\n", response) }),
+    action("exit"), block("conditional", condition, 2),
+  ] };
 }
 
-// URL・文章のJSON送信と、各添付のバイナリ送信を同じ共有メニューにまとめる。
+// iPhoneとMacの共有を同じメモ入力画面へ渡す。
 function makeWorkflow(endpoint, credentials) {
   const input = { Type: "ExtensionInput" };
   const headers = {
@@ -131,22 +137,62 @@ function makeWorkflow(endpoint, credentials) {
     Authorization: text("Bearer " + credentials.ingest_token),
   };
   const request = { WFURL: endpoint, WFHTTPMethod: "POST" };
-  const menu = uuid();
+  const textTypeCheck = uuid();
+  const fileUrlCheck = uuid();
   const loop = uuid();
-  const textInput = action("gettext", { WFTextActionText: text("", input) });
-  const sendText = action("downloadurl", {
-    ...request, WFHTTPBodyType: "JSON", WFHTTPHeaders: dictionary(headers),
-    WFJSONValues: dictionary({ text: text("", output(textInput, "Text")) }),
+  const fileLimit = uuid();
+  const uploadLimit = uuid();
+  const jsonRequest = (mode, fields) => action("downloadurl", {
+    ...request, WFHTTPBodyType: "JSON", WFHTTPHeaders: dictionary({ ...headers, "X-Share-Note": text(mode) }),
+    WFJSONValues: dictionary(fields),
   });
+
+  // サーバーが発行した入力画面のURLを標準ブラウザーで開く。
+  const openComposer = (request) => {
+    const page = checkShareResponse(request, "url");
+    return [request, ...page.steps, action("openurl", { WFInput: attachment(page.value) })];
+  };
+  const textInput = action("gettext", { WFTextActionText: text("", input) });
+  const sendUrl = jsonRequest("compose-url", { url: text("", output(textInput, "Text")) });
+  // 種類名は端末の言語に合わせ、同じ端末で作ったサンプルから取得する。
+  const first = action("getitemfromlist", { WFInput: attachment(input), WFItemSpecifier: "First Item" });
+  const itemType = (step, name) => action("getitemtype", { WFInput: attachment(output(step, name)) });
+  const sharedType = itemType(first, "Item from List");
+  const textSample = action("gettext", { WFTextActionText: text("Aa") });
+  const richSample = action("getrichtextfrommarkdown", { WFInput: attachment(output(textSample, "Text")) });
+  const urlSample = action("url", { WFURLActionURL: "https://example.invalid/" });
+  const plainType = itemType(textSample, "Text");
+  const richType = itemType(richSample, "Rich Text from Markdown");
+  const urlType = itemType(urlSample, "URL");
+  const textKind = action("text.match", {
+    text: text("", output(sharedType, "Type")),
+    WFMatchTextPattern: text("^(?:", output(plainType, "Type"), "|", output(richType, "Type"), "|", output(urlType, "Type"), ")$"),
+  });
+  // ファイルURLが渡されたときは、通常のWeb URLの経路に流さない。
+  const fileUrl = action("text.match", {
+    text: text("", output(sharedType, "Type"), "\n", output(textInput, "Text")),
+    WFMatchTextPattern: text("^", output(urlType, "Type"), "\\nfile:"),
+  });
+
+  const count = action("count", { Input: attachment(input), WFCountType: "Items" });
+  const fileCount = output(count, "Count");
+  const prepare = jsonRequest("prepare", {});
+  const batch = checkShareResponse(prepare);
   const item = action("getvariable", { WFVariable: attachment({ Type: "Variable", VariableName: "Repeat Item" }) });
   const file = attachment(output(item, "Variable"));
+  const size = action("properties.files", { WFInput: file, WFContentItemPropertyName: "File Size" });
+  const sizeBytes = action("detect.number", { WFInput: attachment(output(size, "File Size")) });
   const name = action("getitemname", { WFInput: file });
   const encodedName = action("urlencode", { WFInput: attachment(output(name, "Name")), WFEncodeMode: "Encode" });
   const sendFile = action("downloadurl", {
     ...request, WFHTTPBodyType: "File", WFRequestVariable: file, WFFormValues: dictionary({}),
-    WFHTTPHeaders: dictionary({ ...headers, "X-File-Name": text("", output(encodedName, "URL Encoded Text")) }),
+    WFHTTPHeaders: dictionary({
+      ...headers, "X-Share-Note": text("attachment"), "X-Share-Batch": text("", batch.value),
+      "X-Share-Part": text("", { Type: "Variable", VariableName: "Repeat Index" }),
+      "X-File-Name": text("", output(encodedName, "URL Encoded Text")),
+    }),
   });
-  const done = "ミタマポッケに保存しました。";
+  const composeFiles = jsonRequest("compose-files", { batch: text("", batch.value), count: text("", fileCount) });
 
   return {
     WFWorkflowName: shortcutName,
@@ -158,19 +204,39 @@ function makeWorkflow(endpoint, credentials) {
     WFWorkflowMinimumClientVersionString: "900",
     WFWorkflowIcon: { WFWorkflowIconStartColor: 436800255, WFWorkflowIconGlyphNumber: 59843 },
     WFWorkflowInputContentItemClasses: [
-      "WFURLContentItem", "WFStringContentItem", "WFRichTextContentItem", "WFImageContentItem", "WFPDFContentItem", "WFGenericFileContentItem",
+      "WFURLContentItem", "WFStringContentItem", "WFRichTextContentItem", "WFImageContentItem",
+      "WFAVAssetContentItem", "WFPDFContentItem", "WFGenericFileContentItem",
     ],
     WFWorkflowOutputContentItemClasses: [],
     WFWorkflowImportQuestions: [],
     WFWorkflowActions: [
-      block("choosefrommenu", menu, 0, { WFMenuPrompt: "ミタマポッケに送る内容", WFMenuItems: ["URL・文章", "写真・ファイル"] }),
-      block("choosefrommenu", menu, 1, { WFMenuItemTitle: "URL・文章" }),
-      textInput, sendText, ...showFailureIfNeeded(sendText), action("showresult", { Text: done }),
-      block("choosefrommenu", menu, 1, { WFMenuItemTitle: "写真・ファイル" }),
+      first, sharedType, textSample, richSample, urlSample, plainType, richType, urlType, textKind,
+      block("conditional", textTypeCheck, 0, {
+        WFCondition: 100, WFInput: { Type: "Variable", Variable: attachment(output(textKind, "Matches")) },
+      }),
+      textInput, fileUrl,
+      block("conditional", fileUrlCheck, 0, {
+        WFCondition: 101, WFInput: { Type: "Variable", Variable: attachment(output(fileUrl, "Matches")) },
+      }),
+      ...openComposer(sendUrl), action("exit"),
+      block("conditional", fileUrlCheck, 2), block("conditional", textTypeCheck, 2),
+      count,
+      block("conditional", fileLimit, 0, {
+        WFCondition: 2, WFInput: { Type: "Variable", Variable: attachment(fileCount) }, WFNumberValue: 12,
+      }),
+      action("showresult", { Text: "添付は一度に12件までです。" }), action("exit"), block("conditional", fileLimit, 2),
+      prepare, ...batch.steps,
       block("repeat.each", loop, 0, { WFInput: attachment(input) }),
-      item, name, encodedName, sendFile, ...showFailureIfNeeded(sendFile),
-      block("repeat.each", loop, 2), action("showresult", { Text: done }),
-      block("choosefrommenu", menu, 2),
+      item, size, sizeBytes,
+      block("conditional", uploadLimit, 0, {
+        WFCondition: 2,
+        WFInput: { Type: "Variable", Variable: attachment(output(sizeBytes, "Numbers")) },
+        WFNumberValue: 100_000_000,
+      }),
+      action("showresult", { Text: "共有メニューから送れるファイルは1件100 MBまでです。ブラウザー版でメモに添付してください。" }),
+      action("exit"), block("conditional", uploadLimit, 2),
+      name, encodedName, sendFile, ...checkShareResponse(sendFile).steps,
+      block("repeat.each", loop, 2), ...openComposer(composeFiles),
     ],
   };
 }
@@ -194,15 +260,19 @@ function signShortcut(directory, workflow) {
   const outputPath = join(temporary, "signed.shortcut");
   const target = join(directory, shortcutName + ".shortcut");
   try {
-    writeFileSync(input, `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0">${plistValue(workflow)}</plist>\n`, { mode: 0o600 });
-    const sign = () => spawnSync("/usr/bin/shortcuts", ["sign", "--mode", "anyone", "--input", input, "--output", outputPath], { timeout: 60_000 });
+    const header = '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">';
+    writeFileSync(input, `${header}\n<plist version="1.0">${plistValue(workflow)}</plist>\n`, { mode: 0o600 });
+    const sign = () => spawnSync("/usr/bin/shortcuts", ["sign", "--mode", "anyone", "--input", input, "--output", outputPath], { encoding: "utf8", timeout: 60_000 });
     let result = sign();
     if (result.status !== 0) {
       rmSync(outputPath, { force: true });
       const converted = spawnSync("/usr/bin/plutil", ["-convert", "binary1", input]);
       if (converted.status === 0) result = sign();
     }
-    if (result.status !== 0) throw new Error("Appleの署名に失敗しました。MacでiCloudにログインしていることを確認し、再実行してください。");
+    if (result.status !== 0) {
+      const code = /NSURLErrorDomain error \d+/.exec(result.stderr ?? "")?.[0] ?? result.error?.code;
+      throw new Error(`Appleの署名に失敗しました${code ? `（${code}）` : ""}。MacのiCloudとネットワークの状態を確認してください。`);
+    }
     const signed = readFileSync(outputPath);
     if (signed.subarray(0, 4).toString() !== "AEA1") throw new Error("署名済みファイルを確認できませんでした。");
     const staged = join(temporary, shortcutName + ".shortcut");
@@ -214,16 +284,30 @@ function signShortcut(directory, workflow) {
   }
 }
 
+// 選択済みアカウントのWorkerを照会し、保存済みの送信先と照合する。
+export function verifyIphoneShareOrigin(state, cfCommand) {
+  const hostPattern = /^[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev$/;
+  if (typeof state.host === "string" && hostPattern.test(state.host)
+      && state.host.split(".")[0] === state.name) {
+    const worker = cfCommand(["workers", "get", state.name]);
+    const url = worker?.subdomain?.url;
+    const live = typeof url === "string" ? URL.parse(url) : null;
+    if (live?.href === `https://${state.host}/`) return live.origin;
+  }
+  throw new Error("現在のCloudflareアカウントで確認したWorkerの公開URLと、保存済みの接続先が一致しません。自分の環境の設定を確認してください。");
+}
+
 // デプロイ済みの自分の環境に紐づく、設定入力済みのショートカットを作る。
 export function setupIphoneSharing({ directory, state, ingestToken, cfCommand, items, body }) {
-  const hostPattern = /^[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev$/;
-  if (!hostPattern.test(state.host ?? "") || !state.host.startsWith(state.name + ".") || !/^[a-f0-9]{64}$/.test(ingestToken ?? "")) {
-    throw new Error("自分のWorkerの公開URLとiPhone共有用の登録トークンを確認できません。");
+  if (!/^[a-f0-9]{64}$/.test(ingestToken ?? "")) {
+    throw new Error("iPhone共有用の登録トークンを確認できません。");
   }
+  const origin = verifyIphoneShareOrigin(state, cfCommand);
   const folder = join(directory, "iphone-sharing");
   mkdirSync(folder, { recursive: true, mode: 0o700 });
   const name = state.name + " iPhone sharing";
   const credentials = loadCredentials(join(folder, "credentials.json"), name, ingestToken, cfCommand, items, body);
-  configureAccess(state.host + sharePath, name, credentials.token_id, cfCommand, items, body);
-  return signShortcut(folder, makeWorkflow("https://" + state.host + sharePath, credentials));
+  const endpoint = new URL(sharePath, origin);
+  configureAccess(endpoint.host + endpoint.pathname, name, credentials.token_id, cfCommand, items, body);
+  return signShortcut(folder, makeWorkflow(endpoint.href, credentials));
 }

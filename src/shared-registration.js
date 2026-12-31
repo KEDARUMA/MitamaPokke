@@ -1,6 +1,8 @@
-import { originalId, readBounded, readOriginal, RequestError, saveOriginal } from "./originals.js";
+import { originalId, originalMetadata, readBounded, readOriginal, RequestError, saveOriginal, storeOriginal } from "./originals.js";
 import { saveWebNote } from "./web-notes.js";
 import { checkWebUploadSize } from "./web-uploads.js";
+import { createShareDraft } from "./share-composer.js";
+import { NOTE_MIME_TYPES } from "./document-view.js";
 
 // iPhoneがファイル名を渡さなかった場合に使う拡張子。
 const SHARED_FILE_EXTENSIONS = new Map([
@@ -47,42 +49,44 @@ function sharedFileMime(prefix) {
   return "application/octet-stream";
 }
 
-// 共有されたURLや文章を、通常のプレーンテキストメモとして保存する。
-async function saveSharedText(request, env) {
+// 共有メモの短い指示や本文をJSONとして受け取る。
+async function readSharedText(request) {
   const type = request.headers.get("content-type")?.split(";", 1)[0];
   if (type !== "application/json") throw new RequestError(415, "共有メモはJSONで送信してください。");
   const bytes = await readBounded(request.body, 1024 ** 2);
-  let data;
   try {
-    data = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
   } catch {
     throw new RequestError(400, "共有メモを読み取れませんでした。");
   }
-  const content = typeof data?.text === "string" ? data.text.trim() : "";
-  if (!content) throw new RequestError(400, "共有するURLまたは文章を指定してください。");
-  const form = new FormData();
-  form.set("format", "text");
-  form.set("editor", "1");
-  form.set("body", new Blob([content], { type: "text/plain" }), "共有メモ.txt");
-  const { note } = await saveWebNote(new Request(request.url, { method: "POST", body: form }), env);
-  return note;
 }
 
-// ファイルは元の形式で登録し、識別子付きの再送では同じ原本を使う。
-export async function saveSharedItem(request, env, iphone = false) {
-  const encodedName = request.headers.get("x-file-name");
+// 共有された本文と、受信済みの添付を通常のメモ登録に渡す。
+export function saveSharedNote(request, env, content, attachments = [], labels = "", format = "text") {
+  if (!content && !attachments.length) throw new RequestError(400, "共有するURLまたは文章を指定してください。");
+  const form = new FormData();
+  const extension = { text: "txt", markdown: "md", html: "html" }[format];
+  const body = content || (format === "html" ? "<p>添付ファイル</p>" : "添付ファイル");
+  form.set("format", format);
+  form.set("editor", format === "text" ? "1" : "source");
+  form.set("body", new Blob([body], { type: NOTE_MIME_TYPES[format] }), "共有メモ." + extension);
+  if (labels.trim()) form.set("labels", labels);
+  for (const id of attachments) form.append("uploadedAttachment", id);
+  return saveWebNote(new Request(request.url, { method: "POST", body: form }), env);
+}
+
+// ファイル名と形式を補い、原本は既存の上限で読み取る。
+async function readSharedFile(request, env, iphone) {
   let mimeType = request.headers.get("content-type");
   const declaredType = mimeType?.split(";", 1)[0].trim().toLowerCase();
-  if (encodedName === null && (!iphone || declaredType === "application/json")) return saveSharedText(request, env);
   let fileName;
   try {
-    fileName = decodeURIComponent(encodedName ?? "");
+    fileName = decodeURIComponent(request.headers.get("x-file-name") ?? "");
   } catch {
     throw new RequestError(400, "共有ファイル名をURLエンコードしてください。");
   }
-  const shareId = request.headers.get("x-share-id");
   const needsName = !fileName.trim();
-  if ((needsName && !iphone) || (shareId !== null && !/^[\w:-]{1,80}$/.test(shareId))) {
+  if (needsName && !iphone) {
     throw new RequestError(400, "共有ファイル名または登録識別子を確認してください。");
   }
   const length = request.headers.get("content-length");
@@ -106,6 +110,79 @@ export async function saveSharedItem(request, env, iphone = false) {
     const extension = SHARED_FILE_EXTENSIONS.get(mimeType) ?? "bin";
     fileName = `${mimeType.startsWith("image/") ? "共有画像" : "共有ファイル"}.${extension}`;
   }
+  return { body, fileName, mimeType };
+}
+
+// 従来の共有先は、送られたURL・文章または単体ファイルをそのまま登録する。
+export async function saveSharedItem(request, env, iphone = false) {
+  const type = request.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase();
+  if (!request.headers.has("x-file-name") && (!iphone || type === "application/json")) {
+    const data = await readSharedText(request);
+    const { note } = await saveSharedNote(request, env, sharedText(data?.text));
+    return note;
+  }
+  const shareId = request.headers.get("x-share-id");
+  if (shareId !== null && !/^[\w:-]{1,80}$/.test(shareId)) {
+    throw new RequestError(400, "共有ファイル名または登録識別子を確認してください。");
+  }
+  const { body, fileName, mimeType } = await readSharedFile(request, env, iphone);
   const id = await originalId(shareId && "mobile-share:" + shareId);
   return saveOriginal(env, id, body, fileName, mimeType);
+}
+
+// 共有メモの本文として使える値だけを取り出す。
+function sharedText(value) {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+// 同じ送信内の再試行では同じ添付IDを使い、別の送信の添付とは区別する。
+async function sharedAttachmentId(batch, part) {
+  if (!/^[a-f0-9]{32}$/.test(batch ?? "") || !Number.isInteger(part) || part < 1 || part > 12) {
+    throw new RequestError(400, "添付は1件から12件まで指定できます。");
+  }
+  return (await originalId(`shortcut-note:${batch}:${part}`)).slice(0, 32);
+}
+
+// macOSが渡すファイルURLから末尾の名前だけを取り出し、メモの添付名に整える。
+function sharedNoteFileName(fileName, mimeType) {
+  const url = URL.parse(fileName);
+  let name = fileName;
+  if (url?.protocol === "file:") {
+    name = url.pathname.split("/").at(-1);
+    try {
+      name = decodeURIComponent(name);
+    } catch {
+      // ファイルURLの末尾をデコードできない場合は、受信した表記を使う。
+    }
+  }
+  const safeName = originalMetadata(name.replaceAll(":", "_"), mimeType).fileName.trim();
+  return !safeName || [".", ".."].includes(safeName) ? "共有ファイル" : safeName;
+}
+
+// ファイルを受信してから、まとめて一件のメモとして確定する。
+export async function saveShortcutNote(request, env, mode) {
+  if (mode === "attachment") {
+    const id = await sharedAttachmentId(request.headers.get("x-share-batch"), Number(request.headers.get("x-share-part")));
+    const { body, fileName, mimeType } = await readSharedFile(request, env, true);
+    const attachmentName = sharedNoteFileName(fileName, mimeType);
+    await storeOriginal(env, id, body, attachmentName, mimeType, { noteAttachment: "staged", attachmentName });
+    return { id };
+  }
+  if (mode === "prepare") return { id: await originalId() };
+  if (!["url", "files", "compose-url", "compose-files"].includes(mode)) throw new RequestError(400, "共有メモの種類を確認してください。");
+  const data = await readSharedText(request);
+  const content = sharedText(data?.text);
+  const labels = data?.labels ?? "";
+  if (typeof labels !== "string") throw new RequestError(400, "ラベル欄には文字列を指定してください。");
+  if (mode === "url" || mode === "compose-url") {
+    const url = sharedText(data?.url);
+    if (!url) throw new RequestError(400, "共有するURLまたは文章を指定してください。");
+    if (mode === "compose-url") return createShareDraft(env, new URL(request.url).origin, url);
+    return saveSharedNote(request, env, [content, url].filter(Boolean).join("\n\n"), [], labels);
+  }
+  const count = Number(data?.count);
+  const last = await sharedAttachmentId(data?.batch, count);
+  const remaining = await Promise.all(Array.from({ length: count - 1 }, (_, index) => sharedAttachmentId(data.batch, index + 1)));
+  if (mode === "compose-files") return createShareDraft(env, new URL(request.url).origin, "", [...remaining, last]);
+  return saveSharedNote(request, env, content, [...remaining, last], labels);
 }

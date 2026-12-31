@@ -4,6 +4,15 @@ import { marked } from "marked";
 // メモの保存とダウンロードで使用する本文のMIME型。
 export const NOTE_MIME_TYPES = { text: "text/plain", markdown: "text/markdown", html: "text/html" };
 
+// 共有元の文章は、編集した書式の本文にリテラルとして追加する。
+export function composeSharedNoteBody(text, shared, format) {
+  const source = shared && format !== "text"
+    ? "<p>" + shared.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
+      .replace(/\r\n?|\n/g, "<br>") + "</p>"
+    : shared;
+  return [text.trim(), source].filter(Boolean).join("\n\n");
+}
+
 // 本文として描画できる要素と、読み込みを省く要素を定義する。
 const TAGS = new Set("p h1 h2 h3 h4 h5 h6 ul ol li blockquote pre code strong em b i del s u br hr table thead tbody tr th td figure figcaption".split(" "));
 const BLOCKS = new Set("p h1 h2 h3 h4 h5 h6 li blockquote pre br hr tr th td figure figcaption div section article".split(" "));

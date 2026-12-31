@@ -22,7 +22,7 @@ npm run setup:cloudflare
 3. スクリプトがD1・R2・Vectorize・Workers AIを接続し、データが空の状態でWorkerをデプロイします。初回に `workers.dev` の名前を求められたら、ターミナルで入力します。Webの所有者限定ログインと、MCP・外部APIのManaged OAuthもここで設定します。
 4. 「ブラウザーで開きますか？」でEnterを押して公開URLを開き、同じメールアドレスでCloudflareにログインします。ターミナルに表示された使い切りコードを入力し、今後のWebログイン方法を選びます。Cloudflareアカウントを選ぶとそのまま資料一覧が開きます。専用のIDとパスワードを選ぶと、その場で登録でき、次回から同じ公開URLで使えます。
 
-iPhoneの共有メニューからURLや写真を登録する場合は、iCloudにログイン済みのMacで `npm run setup:cloudflare -- --iphone-share` を使います。自分の公開URLと認証情報が入ったショートカットが生成されます。 [iPhone共有の設定と使い方](docs/mobile-sharing.md#cloudflare-accessを使う公開版)
+iPhoneの共有メニューからURLや写真を登録する場合は、iCloudにログイン済みのMacで `npm run setup:cloudflare -- --iphone-share` を使います。自分の公開URLと認証情報が入ったショートカットが生成されます。 [iPhone共有の設定と使い方](docs/sharing.md#cloudflare-accessを使う公開版)
 
 このスクリプトで公開した既存環境は、同じフォルダーで再実行するとD1のデータを保持したまま新しいWebログインに対応します。登録済みの所有者はCloudflareログインを継続します。方式を選び直す場合は、[初期設定のリセット](#初期設定をやり直す)を使います。MCPと外部APIはManaged OAuthで利用できます。
 
@@ -303,7 +303,7 @@ npm run dev:documents
 
 ## 設計資料
 
-[スマホの共有メニューから登録する](docs/mobile-sharing.md)
+[iPhone・Mac・Windows・Androidの共有メニューから登録する](docs/sharing.md)
 
 [デザインルール](docs/design-rules.md)
 

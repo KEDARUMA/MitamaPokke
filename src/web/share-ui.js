@@ -1,9 +1,13 @@
-import { discardShare, readShare } from "./share-inbox.js";
+import { webShareReceiptId, webShareResumeKey } from "../share-composer-link.js";
+import { finishReceivedShare, readShare } from "./share-inbox.js";
 
 // 共有データを表示し、確認後に既存のWeb認証で登録する。
-export function setupShareInbox({ request, onSaved, showStatus }) {
+export function setupShareInbox({ request, onSaved, showStatus, openDraft }) {
   const url = new URL(location.href);
-  const id = url.searchParams.get("share");
+  let pending;
+  try { pending = JSON.parse(sessionStorage.getItem(webShareResumeKey)); } catch {}
+  const incomingId = url.searchParams.get("share");
+  const id = incomingId ?? pending?.id;
   const receivedError = url.searchParams.get("share-error");
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("/share-worker.js").catch(() => {
@@ -13,6 +17,10 @@ export function setupShareInbox({ request, onSaved, showStatus }) {
     });
   }
   if (!id && !receivedError) return null;
+  if (!incomingId && !receivedError && webShareReceiptId.test(id ?? "")) {
+    url.searchParams.set("share", id);
+    history.replaceState(history.state, "", url);
+  }
   const panel = document.getElementById("share-inbox");
   const content = document.getElementById("share-inbox-content");
   const text = document.getElementById("share-inbox-text");
@@ -26,6 +34,7 @@ export function setupShareInbox({ request, onSaved, showStatus }) {
     url.searchParams.delete("share");
     url.searchParams.delete("share-error");
     history.replaceState(history.state, "", url);
+    try { sessionStorage.removeItem(webShareResumeKey); } catch {}
   }
 
   // 複数画面からでも同じ共有に対する保存と取り消しを直列に処理する。
@@ -34,31 +43,26 @@ export function setupShareInbox({ request, onSaved, showStatus }) {
     showStatus("share-inbox-status", keep ? "保存しています…" : "");
     const savedItems = [];
     try {
-      await navigator.locks.request("mitamapokke-share:" + id, async () => {
-        const receipt = await readShare(id);
-        if (!receipt) throw new Error("この共有はすでに処理済みか、有効期限が切れています。");
-        if (keep) {
-          if (receipt.text) {
-            savedItems.push(await request("/api/share", {
-              method: "POST",
-              headers: { "content-type": "application/json" },
-              body: JSON.stringify({ text: receipt.text }),
-            }));
-          }
-          for (const [index, file] of receipt.files.entries()) {
-            savedItems.push(await request("/api/share", {
-              method: "POST",
-              headers: {
-                "content-type": file.type || "application/octet-stream",
-                "x-file-name": encodeURIComponent(file.name.toWellFormed()),
-                "x-share-id": id + ":" + index,
-              },
-              body: file,
-            }));
-          }
+      await finishReceivedShare(id, keep ? async (receipt) => {
+        if (receipt.text) {
+          savedItems.push(await request("/api/share", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ text: receipt.text }),
+          }));
         }
-        await discardShare(id);
-      });
+        for (const [index, file] of receipt.files.entries()) {
+          savedItems.push(await request("/api/share", {
+            method: "POST",
+            headers: {
+              "content-type": file.type || "application/octet-stream",
+              "x-file-name": encodeURIComponent(file.name.toWellFormed()),
+              "x-share-id": id + ":" + index,
+            },
+            body: file,
+          }));
+        }
+      } : undefined);
       clearLocation();
       content.hidden = actions.hidden = true;
       text.textContent = "";
@@ -79,9 +83,9 @@ export function setupShareInbox({ request, onSaved, showStatus }) {
   cancel.addEventListener("click", () => finishShare(false));
 
   return async () => {
-    panel.hidden = false;
-    panel.focus();
     if (receivedError) {
+      panel.hidden = false;
+      panel.focus();
       clearLocation();
       showStatus("share-inbox-status", receivedError === "empty"
         ? "共有された内容がありません。" : "共有を受け取れませんでした。ミタマポッケを開いてからもう一度共有してください。", true);
@@ -93,6 +97,13 @@ export function setupShareInbox({ request, onSaved, showStatus }) {
         clearLocation();
         throw new Error("この共有はすでに処理済みか、有効期限が切れています。");
       }
+      if (openDraft) {
+        openDraft(receipt, pending?.id === id ? pending : undefined, clearLocation);
+        try { sessionStorage.removeItem(webShareResumeKey); } catch {}
+        return;
+      }
+      panel.hidden = false;
+      panel.focus();
       text.textContent = receipt.text;
       text.hidden = !receipt.text;
       files.replaceChildren(...receipt.files.map((file) => {
@@ -103,6 +114,8 @@ export function setupShareInbox({ request, onSaved, showStatus }) {
       files.hidden = !receipt.files.length;
       content.hidden = actions.hidden = false;
     } catch (error) {
+      panel.hidden = false;
+      panel.focus();
       showStatus("share-inbox-status", error.message, true);
     }
   };

@@ -458,6 +458,11 @@ dialog::backdrop { background: rgb(22 33 28 / 46%); touch-action: none; }
 .note-footer { display: flex; justify-content: space-between; align-items: center; gap: .45rem; padding: .48rem .8rem; border-top: 1px solid var(--line); }
 .note-actions { display: flex; align-items: center; gap: .25rem; margin-left: auto; }
 .note-actions > .icon-button { border: 0; }
+.note-dialog[data-shared-note] #document-title { margin-block-end: .75rem; }
+.note-dialog[data-shared-note] .attachment-gallery li { width: min(160px, calc((100% - .5rem) / 2)); }
+.shared-note-source > strong { font-size: .875rem; font-weight: 600; }
+.shared-note-source { overflow-wrap: anywhere; margin-block: .55rem; }
+.shared-note-source > p { margin-block-start: .2rem; }
 .note-menu-panel {
   position: fixed; inset: auto; margin: 0; width: min(18rem, calc(100vw - 1rem));
   max-height: 65dvh; overflow: auto; padding: .8rem; border: 1px solid var(--line);
@@ -468,10 +473,22 @@ dialog::backdrop { background: rgb(22 33 28 / 46%); touch-action: none; }
 #note-images > summary > .icon-label { vertical-align: middle; }
 button[aria-controls="document-menu"][aria-expanded="true"] { background: var(--accent-tint); color: var(--accent); }
 .note-close-confirmation {
-  position: absolute; z-index: 1; inset: auto .8rem 3.75rem; padding: .75rem;
+  padding: .75rem;
   border: 1px solid var(--line); border-radius: .55rem; background: var(--panel);
   box-shadow: 0 6px 18px rgb(28 43 38 / 14%);
 }
+.note-close-confirmation:not(:modal) {
+  position: absolute; z-index: 1; inset: auto .8rem 3.75rem;
+  width: auto; margin: 0;
+}
+.note-close-confirmation:modal {
+  width: min(28rem, calc(100% - 2rem)); padding: 1.25rem;
+  border: 2px solid var(--muted);
+  box-shadow: 0 14px 40px rgb(22 33 28 / 35%);
+}
+.note-close-confirmation:modal::backdrop { background: rgb(22 33 28 / 55%); }
+.note-close-confirmation:modal #note-close-title { font-size: 1.08rem; font-weight: 600; }
+.note-close-confirmation:modal .row { margin-top: 1rem; }
 .note-close-confirmation .row { justify-content: flex-end; margin-top: .5rem; }
 .document-information-dialog dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .35rem .65rem; margin: 0; font-size: .9rem; }
 .document-information-dialog dt { color: var(--muted); }

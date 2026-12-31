@@ -408,8 +408,8 @@ function ImportDialog() {
 function NoteDialog() {
   return (
     <dialog className={"panel note-dialog"} id={"document-dialog"} aria-labelledby={"document-title"}>
-      <h2 className={"visually-hidden"} id={"document-title"}>{"メモ"}</h2>
       <div className={"note-sheet"}>
+        <h2 className={"visually-hidden"} id={"document-title"}>{"メモ"}</h2>
         <div className="note-fields">
           <div className="mode document-create-tabs" id="document-create-tabs" role="group" aria-label="登録する資料の種類" hidden>
             <Button variant="ghost" id="text-mode" type="button" className="icon-label" aria-pressed="true">
@@ -443,6 +443,10 @@ function NoteDialog() {
           <div className="field" id="document-label-field" hidden>
             <input id="document-labels" type="text" aria-label="ラベル" placeholder="#abcd #1234" />
           </div>
+          <div className="shared-note-source" id="document-shared-source" hidden>
+            <strong id="document-shared-source-label" />
+            <p className="hint" id="document-shared-source-value" />
+          </div>
           <p className="status" id="document-status" role="status" />
           <p className="status" id="document-index-status" role="status" />
         </div>
@@ -450,13 +454,13 @@ function NoteDialog() {
           <ul id="document-attachments" className="attachment-gallery" aria-label="添付ファイル" hidden />
         </div>
       </div>
-      <section className="note-close-confirmation" id="note-close-confirmation" aria-labelledby="note-close-title" hidden>
+      <dialog className="note-close-confirmation" id="note-close-confirmation" aria-labelledby="note-close-title">
         <p id="note-close-title">保存せずに閉じますか？</p>
         <div className="row">
-          <Button variant="ghost" type="button" id="note-keep-editing">編集に戻る</Button>
+          <Button variant="ghost" type="button" id="note-keep-editing" data-modal-close="">編集に戻る</Button>
           <Button variant="ghost" type="button" id="note-discard">閉じる</Button>
         </div>
-      </section>
+      </dialog>
       <footer className={"note-footer"}>
         <button type="button" className="icon-button" id="retry" aria-label="索引化を再試行" title="索引化を再試行" hidden>
           <ButtonIcon name="restore" />

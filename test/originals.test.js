@@ -8,6 +8,7 @@ import { unstable_splitSqlQuery } from "wrangler";
 import { build } from "esbuild";
 import { TextReader, Uint8ArrayReader, Uint8ArrayWriter, ZipWriter } from "@zip.js/zip.js/index-native.js";
 import { findVectorOriginals, syncVectorIndex, vectorSearchEnabled } from "../src/vector-index.js";
+import { finishWebUpload } from "../src/web-uploads.js";
 
 // テスト専用の固定値。実サービスでは別々のランダム値を使う。
 const token = "test-token-unused-outside-miniflare-001";
@@ -696,6 +697,37 @@ test("新規・既存メモに画像とPDFを添付し、同名の原本と本�
   })).json()).results;
   assert.deepEqual(await search(renamed.path), []);
   assert.deepEqual((await search("別名.pdf")).map(({ id }) => id), [renamed.id]);
+});
+
+test("分割確定の応答にメタデータがなくても添付用の原本を返す", async () => {
+  const id = "a".repeat(32);
+  const metadata = { webUpload: "1", noteAttachment: "staged", attachmentName: "動画.mp4" };
+  const object = { key: id, size: 9_000_000, customMetadata: metadata };
+  const manifestKey = "web-uploads/" + id;
+  const manifests = new Map([[manifestKey, {
+    json: async () => ({ metadata, size: object.size, partSize: 8 * 1024 ** 2, uploadId: "upload" }),
+  }]]);
+  const parts = [{ partNumber: 1, etag: "first" }, { partNumber: 2, etag: "last" }];
+  let saved = null;
+  const env = { ORIGINALS: {
+    get: async (key) => manifests.get(key),
+    head: async () => saved,
+    delete: async (key) => manifests.delete(key),
+    resumeMultipartUpload: () => ({
+      async complete(uploadedParts) {
+        assert.deepEqual(uploadedParts, parts);
+        saved = object;
+        return { ...object, customMetadata: {} };
+      },
+    }),
+  } };
+  const finish = () => finishWebUpload(new Request("https://mitamapokke.test/api/uploads/" + id, {
+    method: "POST", body: JSON.stringify({ parts }),
+  }), env, id);
+
+  assert.deepEqual(await finish(), object);
+  assert.equal(manifests.has(manifestKey), false);
+  assert.deepEqual(await finish(), object);
 });
 
 test("ZIPなどの任意の原本を分割登録し、メモとは確定時に関連付ける", async (t) => {

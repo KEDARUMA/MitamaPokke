@@ -2,6 +2,7 @@ import { readBounded, RequestError } from "./originals.js";
 import { webOAuthProviders } from "./web-oauth-providers.js";
 import { authenticationPage } from "./auth-page.js";
 import { DOCUMENT_ID, DOCUMENT_LINK_KEY } from "./document-link.js";
+import { shareComposerPath, webShareReceiptId, webShareResumeKey } from "./share-composer-link.js";
 
 // ブラウザー用Cookieは用途ごとに分け、所有者の登録世代に結び付ける。
 const ticketName = "__Host-mitamapokke-setup";
@@ -82,9 +83,9 @@ export async function checkOwnerLoginRequest(request, env, context, url) {
         if (request.method !== "GET") return empty(405);
         if (!owner) return empty(403);
         if (owner.email !== email || owner.oauth_provider !== provider) return empty(403);
-        if (owner.auth_method !== "cloudflare"
-            || (await readTicket(request, env, loginIntentName))?.[1] !== owner.auth_generation) return redirect("/login");
-        return finishLogin(env, owner.auth_generation);
+        const intent = await readTicket(request, env, loginIntentName);
+        if (owner.auth_method !== "cloudflare" || intent?.[1] !== owner.auth_generation) return redirect("/login");
+        return finishLogin(env, owner.auth_generation, undefined, intent[2] === true);
       }
       if (!owner || owner.email !== email) return empty(403);
     }
@@ -95,12 +96,14 @@ export async function checkOwnerLoginRequest(request, env, context, url) {
 
   const home = route === "/" && request.method === "GET";
   const linkedId = url.searchParams.get("open");
-  const linkedQuery = DOCUMENT_ID.test(linkedId ?? "") ? "?open=" + linkedId : "";
+  const receiptId = url.searchParams.get("share");
+  const linkedQuery = webShareReceiptId.test(receiptId ?? "") ? "?share=" + receiptId
+    : DOCUMENT_ID.test(linkedId ?? "") ? "?open=" + linkedId : "";
   if (!owner) return home ? redirect("/setup") : empty(401);
   const session = await readTicket(request, env, sessionName);
   const authenticated = session?.[1] === owner.auth_generation;
   if (route === "/login") {
-    if (authenticated) return redirect("/" + linkedQuery);
+    if (authenticated) return redirect(url.searchParams.get("share") === "1" ? shareComposerPath : "/" + linkedQuery);
     if (owner.auth_method === "password") return handlePasswordLogin(request, env, url, owner);
     const selected = owner.oauth_provider === "cloudflare" ? { key: "cloudflare", label: "Cloudflare" }
       : providers.find(({ key }) => key === owner.oauth_provider);
@@ -115,9 +118,11 @@ export async function checkOwnerLoginRequest(request, env, context, url) {
 
 // 同一オリジンからの明示的な操作でだけOAuthログインを開始する。
 async function handleOAuthLogin(request, env, url, owner, selected) {
+  const share = url.searchParams.get("share") === "1";
   if (request.method === "POST") {
     if (request.headers.get("origin") !== url.origin) return empty(403);
-    return redirect("/login?oauth=1", await issueTicket(env, loginIntentName, 900, owner.auth_generation));
+    return redirect("/login?oauth=1" + (share ? "&share=1" : ""),
+      await issueTicket(env, loginIntentName, 900, owner.auth_generation, share));
   }
   if (request.method !== "GET") return empty(405);
   if (url.searchParams.get("oauth") === "1"
@@ -125,13 +130,22 @@ async function handleOAuthLogin(request, env, url, owner, selected) {
     return oauthNavigationPage(selected);
   }
   return authenticationPage("MitamaPokkeにログイン", `
-    <form class="auth-form" method="post" action="/login">
+    <form class="auth-form" method="post" action="${share ? "/login?share=1" : "/login"}">
       ${oauthButton(selected.key, `${selected.label}でログイン`)}
     </form>`, { script: rememberLinkedDocument(url) });
 }
 
-// 認証画面を経由しても、リンクした資料を同じブラウザータブで開けるようにする。
+// 認証画面を経由しても、資料や端末内の共有を同じブラウザータブで開く。
 function rememberLinkedDocument(url) {
+  const receipt = url.searchParams.get("share");
+  if (webShareReceiptId.test(receipt ?? "")) {
+    return `try {
+      const key = ${JSON.stringify(webShareResumeKey)};
+      const receipt = ${JSON.stringify(receipt)};
+      const pending = JSON.parse(sessionStorage.getItem(key));
+      if (pending?.id !== receipt) sessionStorage.setItem(key, JSON.stringify({ id: receipt }));
+    } catch {}`;
+  }
   const id = url.searchParams.get("open");
   return DOCUMENT_ID.test(id ?? "")
     ? `try { sessionStorage.setItem(${JSON.stringify(DOCUMENT_LINK_KEY)}, ${JSON.stringify(id)}); } catch {}`
@@ -209,14 +223,15 @@ async function handleLinkedOAuth(request, env, url, owner, identity, provider, a
     } else if (owner.email !== email) {
       return empty(403);
     }
-    if ((await readTicket(request, env, loginIntentName))?.[1] !== owner.auth_generation) return redirect("/login");
-    if (owner.oauth_subject) return finishLogin(env, owner.auth_generation);
+    const intent = await readTicket(request, env, loginIntentName);
+    if (intent?.[1] !== owner.auth_generation) return redirect("/login");
+    if (owner.oauth_subject) return finishLogin(env, owner.auth_generation, undefined, intent[2] === true);
     // 旧版で登録済みのアカウントは、以前のメールと一致したときだけ識別子へ移行する。
     const updated = await env.DB.prepare(`
       UPDATE instance_owner SET oauth_subject = ?
       WHERE singleton = 1 AND auth_generation = ? AND oauth_subject IS NULL
     `).bind(subject, owner.auth_generation).run();
-    return updated.meta.changes ? finishLogin(env, owner.auth_generation) : redirect("/");
+    return updated.meta.changes ? finishLogin(env, owner.auth_generation, undefined, intent[2] === true) : redirect("/");
   }
 
   const ticket = await readTicket(request, env, ticketName);
@@ -261,7 +276,8 @@ function escapeHtml(value) {
 
 // Workerの秘密鍵で検証値を照合し、試行回数を送信元単位で制限する。
 async function handlePasswordLogin(request, env, url, owner) {
-  if (request.method === "GET") return loginPage(owner.password_salt, "", 200, rememberLinkedDocument(url));
+  const share = url.searchParams.get("share") === "1";
+  if (request.method === "GET") return loginPage(owner.password_salt, "", 200, rememberLinkedDocument(url), share);
   if (request.method !== "POST") return empty(405);
   const form = await readForm(request, url);
   const source = await sign(env, "login-source", request.headers.get("cf-connecting-ip") ?? "unknown");
@@ -273,19 +289,20 @@ async function handlePasswordLogin(request, env, url, owner) {
       ON CONFLICT (source) DO UPDATE SET count = min(count + 1, 6) RETURNING count
     `).bind(source, window),
   ]);
-  if (attempt.results[0].count > 5) return loginPage(owner.password_salt, "しばらく待ってからログインしてください。", 429);
+  if (attempt.results[0].count > 5) return loginPage(owner.password_salt, "しばらく待ってからログインしてください。", 429, "", share);
   const id = form.get("login_id")?.trim();
   const verifier = form.get("verifier");
   const matches = loginPattern.test(id ?? "") && hex64.test(verifier ?? "") && hex64.test(owner.password_digest ?? "")
     && await verify(env, "password", JSON.stringify([id, owner.password_salt, verifier]), owner.password_digest);
-  if (!matches || id !== owner.login_id) return loginPage(owner.password_salt, "IDまたはパスワードを確認してください。", 401);
+  if (!matches || id !== owner.login_id) return loginPage(owner.password_salt, "IDまたはパスワードを確認してください。", 401, "", share);
   await env.DB.prepare("DELETE FROM owner_login_attempts WHERE source = ? AND window = ?").bind(source, window).run();
-  return finishLogin(env, owner.auth_generation);
+  return finishLogin(env, owner.auth_generation, undefined, share);
 }
 
 // リセット後の所有者登録に古いセッションを引き継がない。
-async function finishLogin(env, generation, clearTicket) {
-  return redirect("/", await issueTicket(env, sessionName, 43200, generation), cookieHeader(loginIntentName, "", 0), clearTicket);
+async function finishLogin(env, generation, clearTicket, share = false) {
+  return redirect(share ? shareComposerPath : "/", await issueTicket(env, sessionName, 43200, generation),
+    cookieHeader(loginIntentName, "", 0), clearTicket);
 }
 
 // Cloudflareのセッション終了に進む前に、MitamaPokkeのCookieを破棄する。
@@ -418,8 +435,8 @@ function oauthNavigationPage({ key, label }) {
 }
 
 // 専用ID・パスワードのログイン画面を返す。
-function loginPage(salt, error = "", status = 200, linkedDocument = "") {
-  return authenticationPage("MitamaPokkeにログイン", passwordForm("/login", salt, false), {
+function loginPage(salt, error = "", status = 200, linkedDocument = "", share = false) {
+  return authenticationPage("MitamaPokkeにログイン", passwordForm(share ? "/login?share=1" : "/login", salt, false), {
     error, status, script: linkedDocument + "\n" + credentialScript,
   });
 }

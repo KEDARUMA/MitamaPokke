@@ -116,6 +116,13 @@ export async function finishMultipartUpload(request, env, id, checkSize) {
   if (!original) {
     original = uploadId ? await env.ORIGINALS.resumeMultipartUpload(id, uploadId).complete(parts)
       : await env.ORIGINALS.put(id, new Uint8Array(), { customMetadata: metadata });
+    // 本番のR2では分割確定の応答にメタデータがないことがあるため、保存済みの原本から取得する。
+    if (uploadId && metadata.webUpload === "1" && original.customMetadata?.webUpload !== "1") {
+      original = await env.ORIGINALS.head(id);
+      if (original?.customMetadata?.webUpload !== "1") {
+        throw new RequestError(503, "保存済みファイルの情報を取得できませんでした。もう一度お試しください。");
+      }
+    }
   }
   await env.ORIGINALS.delete(manifestKey(id));
   return original;

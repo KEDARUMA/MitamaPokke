@@ -1,6 +1,7 @@
+import { webShareReceiptId } from "../share-composer-link.js";
+
 // 共有内容はサーバーに送る前に端末内で一時保持する。
 const SHARE_TTL_MS = 24 * 60 * 60 * 1000;
-const SHARE_ID = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 
 // 読み取りと書き込みの両方でトランザクションの完了を待つ。
 async function accessInbox(mode, operation) {
@@ -44,7 +45,7 @@ export async function holdShare(text, files) {
 
 // 受信画面は端末上に保存された有効な共有だけを読み取る。
 export async function readShare(id) {
-  if (!SHARE_ID.test(id)) return null;
+  if (!webShareReceiptId.test(id)) return null;
   const receipt = await accessInbox("readonly", (store) => store.get(id));
   if (!receipt || receipt.expiresAt > Date.now()) return receipt;
   await discardShare(id);
@@ -52,6 +53,22 @@ export async function readShare(id) {
 }
 
 // 保存または取り消しを終えた共有を端末から削除する。
-export function discardShare(id) {
+function discardShare(id) {
   return accessInbox("readwrite", (store) => store.delete(id));
+}
+
+// 保存または破棄の完了を待ってから、他の画面でも同じ受信を終えられるようにする。
+export function finishReceivedShare(id, action) {
+  return navigator.locks.request("mitamapokke-share:" + id, async () => {
+    const receipt = await readShare(id);
+    if (!receipt) throw new Error("この共有はすでに処理済みか、有効期限が切れています。");
+    const result = await action?.(receipt);
+    await discardShare(id);
+    return result;
+  });
+}
+
+// 大きな添付は保存をやり直しても、送信済みの原本を再利用する。
+export function rememberShareUploads(receipt, uploadedIds) {
+  return accessInbox("readwrite", (store) => store.put({ ...receipt, uploadedIds }));
 }

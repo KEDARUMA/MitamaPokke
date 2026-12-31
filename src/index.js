@@ -18,7 +18,8 @@ import { DOCUMENT_ID, documentLink } from "./document-link.js";
 import { numberedSearchResults, searchResultText, SEARCH_UI, searchUiResource, searchUiResults } from "./mcp-search-ui.js";
 import { catalogStatement } from "./library-store.js";
 import { abortWebUpload, finishWebUpload, startWebUpload, webUploadLimit, writeWebUploadPart } from "./web-uploads.js";
-import { saveSharedItem } from "./shared-registration.js";
+import { saveSharedItem, saveSharedNote, saveShortcutNote } from "./shared-registration.js";
+import { expireShareDrafts, handleShareComposer, shareComposerPage, shareComposerPath } from "./share-composer.js";
 import { syncVectorIndex } from "./vector-index.js";
 import previewPage from "./local-preview.html";
 import appIcon192 from "../assets/app-icons/icon-192.png";
@@ -53,7 +54,7 @@ const webAppManifest = {
   ],
 };
 
-// WebAPKが受け取ったデータはアプリ内の共有処理へ渡す。
+// インストール済みのWebアプリに渡されたデータを、アプリ内の共有処理へ渡す。
 const webAppShareTarget = {
   action: "/share-target",
   method: "POST",
@@ -548,8 +549,8 @@ async function handleMcp(request, env, context, url, accessMode) {
 
 // MCP、API、期限付きダウンロードと、ベクトル索引の定期同期を実行する。
 export default {
-  async scheduled(_event, env) {
-    await Promise.all([syncVectorIndex(env), recoverBackgroundImports(env)]);
+  async scheduled(event, env) {
+    await Promise.all([syncVectorIndex(env), recoverBackgroundImports(env), expireShareDrafts(env, event?.scheduledTime)]);
   },
 
   async queue(batch, env) {
@@ -575,44 +576,8 @@ export default {
         return servePdfAsset(url.searchParams.get("asset"), true);
       }
       const accessMode = usesCloudflareAccess(env);
-      // iPhone専用の入口はAccessと登録専用トークンの両方で保護する。
-      if (request.method === "POST" && url.pathname === "/api/share/iphone" && accessMode && url.protocol === "https:") {
-        if (!context.access || !matchesBearer(request, env.IPHONE_SHARE_INGEST_TOKEN)) {
-          return Response.json({ error: "ミタマポッケに送る認証情報を確認してください。" }, {
-            status: 401, headers: { "cache-control": "no-store" },
-          });
-        }
-        return await registerSharedItem(request, env, context, true);
-      }
-      // ログイン前のページにも、本体と共通のスタイルとロゴを配信する。
-      if (accessMode && request.method === "GET") {
-        if (url.pathname === "/ui.css") return new Response(webStyles, {
-          headers: { "content-type": "text/css; charset=utf-8", "cache-control": "no-cache", "x-content-type-options": "nosniff" },
-        });
-        if (url.pathname === "/app-icons/icon-192.png") return new Response(appIcon192, {
-          headers: { "content-type": "image/png", "x-content-type-options": "nosniff" },
-        });
-        const icon = webOAuthIcons.get(url.pathname);
-        if (icon) return new Response(icon[0], {
-          headers: {
-            "content-type": icon[1],
-            "cache-control": "public, max-age=86400",
-            "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
-            "x-content-type-options": "nosniff",
-          },
-        });
-      }
       const ownerLogin = usesOwnerLogin(env);
-      if (ownerLogin) {
-        const denied = await checkOwnerLoginRequest(request, env, context, url);
-        if (denied) return denied;
-        // ブラウザー専用APIの認証を確認した後に、外部APIと同じ処理へ渡す。
-        if (url.pathname.startsWith("/web/api/")) url.pathname = url.pathname.slice("/web".length);
-      } else if (accessMode) {
-        const denied = await checkAccessRequest(request, env, context, url);
-        if (denied) return denied;
-      }
-      const webAppAsset = webAppAssets[url.pathname];
+      // インストール情報と共有受信用コードは、ブラウザーのログイン前から取得できる。
       const webAvailable = accessMode || localPreviewEnabled(env, url) || webUiEnabled(env, url);
       const shareAvailable = url.protocol === "https:" || url.hostname === "127.0.0.1";
       if (request.method === "GET" && url.pathname === "/manifest.webmanifest" && webAvailable) {
@@ -631,6 +596,66 @@ export default {
       if (request.method === "POST" && url.pathname === "/share-target" && shareAvailable && webAvailable) {
         return Response.redirect(new URL("/?share-error=unavailable", url), 303);
       }
+      // 共有内容の取得と保存には、ブラウザーの認証と一件専用の識別子を使う。
+      if (accessMode && url.protocol === "https:" && url.pathname === shareComposerPath) {
+        const opening = request.method === "GET";
+        if (!opening && request.method !== "POST") return new Response(null, { status: 405, headers: { allow: "GET, POST" } });
+        const denied = ownerLogin ? await checkOwnerLoginRequest(request, env, context, url)
+          : await checkAccessRequest(request, env, context, url);
+        if (opening) return denied ? shareComposerPage(ownerLogin) : serveWebUi(env, url, false, true);
+        if (denied) return denied;
+        return await handleShareComposer(request, env, url, async (text, ids, labels, format) => {
+          const { note, attachments } = await saveSharedNote(request, env, text, ids, labels, format);
+          await Promise.all([note, ...attachments].map((object) => scheduleSearchIndex(env, context, object)));
+          return note.key;
+        });
+      }
+      // Apple端末の共有入口はAccessと登録専用トークンの両方で保護する。
+      if (request.method === "POST" && url.pathname === "/api/share/iphone" && accessMode && url.protocol === "https:") {
+        if (!context.access || !matchesBearer(request, env.IPHONE_SHARE_INGEST_TOKEN)) {
+          return Response.json({ error: "ミタマポッケに送る認証情報を確認してください。" }, {
+            status: 401, headers: { "cache-control": "no-store" },
+          });
+        }
+        const mode = request.headers.get("x-share-note");
+        if (mode === null) return await registerSharedItem(request, env, context, true);
+        const result = await saveShortcutNote(request, env, mode);
+        const headers = { "cache-control": "no-store" };
+        if (!result.note) return Response.json(result, { status: 201, headers });
+        await Promise.all(result.attachments.map((attachment) => scheduleSearchIndex(env, context, attachment)));
+        const statuses = await originalIndexStatuses(env, result.note, context);
+        return Response.json({ id: result.note.key, ...statuses }, { status: 201, headers });
+      }
+      // ログイン前のページにも、本体と共通のスタイルとロゴを配信する。
+      if (accessMode && request.method === "GET") {
+        if (url.pathname === "/ui.css") return new Response(webStyles, {
+          headers: { "content-type": "text/css; charset=utf-8", "cache-control": "no-cache", "x-content-type-options": "nosniff" },
+        });
+        if (url.pathname === "/app-icons/icon-192.png" || url.pathname === "/app-icons/icon-512.png") {
+          return new Response(url.pathname.endsWith("192.png") ? appIcon192 : appIcon512, {
+            headers: { "content-type": "image/png", "x-content-type-options": "nosniff" },
+          });
+        }
+        const icon = webOAuthIcons.get(url.pathname);
+        if (icon) return new Response(icon[0], {
+          headers: {
+            "content-type": icon[1],
+            "cache-control": "public, max-age=86400",
+            "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+            "x-content-type-options": "nosniff",
+          },
+        });
+      }
+      if (ownerLogin) {
+        const denied = await checkOwnerLoginRequest(request, env, context, url);
+        if (denied) return denied;
+        // ブラウザー専用APIの認証を確認した後に、外部APIと同じ処理へ渡す。
+        if (url.pathname.startsWith("/web/api/")) url.pathname = url.pathname.slice("/web".length);
+      } else if (accessMode) {
+        const denied = await checkAccessRequest(request, env, context, url);
+        if (denied) return denied;
+      }
+      const webAppAsset = webAppAssets[url.pathname];
       if (request.method === "GET" && webAppAsset && webAvailable) {
         const [body, contentType] = webAppAsset;
         return new Response(body, { headers: { "content-type": contentType, "x-content-type-options": "nosniff" } });
@@ -676,6 +701,11 @@ export default {
       if (url.pathname === "/api/library" && request.method === "GET") {
         if (!httpAuthorized) return new Response(null, { status: 401 });
         return Response.json(await listLibrary(env, url.searchParams, url), { headers: { "cache-control": "no-store" } });
+      }
+      if (url.pathname === "/api/library/revision" && request.method === "GET") {
+        if (!httpAuthorized) return new Response(null, { status: 401 });
+        const revision = await env.DB.prepare("SELECT revision FROM library_revision WHERE singleton = 1").first();
+        return Response.json(revision, { headers: { "cache-control": "no-store" } });
       }
       const libraryRoute = /^\/api\/library\/([a-f0-9]{32}|[a-f0-9]{64})$/.exec(url.pathname);
       if (libraryRoute && request.method === "PATCH") {

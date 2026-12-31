@@ -1,7 +1,8 @@
 import { formatNoteLabels } from "../note-labels.js";
 import { noteImagePath } from "../note-image-path.js";
-import { NOTE_MIME_TYPES, serializeEditedNote } from "../document-view.js";
+import { composeSharedNoteBody, NOTE_MIME_TYPES, serializeEditedNote } from "../document-view.js";
 import { DOCUMENT_ID, DOCUMENT_LINK_KEY, documentLink } from "../document-link.js";
+import { shareComposerPath, shareComposerResumeKey, webShareResumeKey } from "../share-composer-link.js";
 import { renderImportHistory, renderLabelNavigation, renderLibraryCards } from "./library-ui.jsx";
 import { matchLocation } from "./library-card.jsx";
 import { observeLibraryBoard } from "./library-board.js";
@@ -9,6 +10,7 @@ import { renderPdfThumbnail } from "./pdf-thumbnail.js";
 import { setupAttachmentPreview } from "./attachment-preview.js";
 import { setupRichNoteEditor } from "./rich-note-editor.js";
 import { setupShareInbox } from "./share-ui.js";
+import { finishReceivedShare, rememberShareUploads } from "./share-inbox.js";
 import { renderVideoThumbnail } from "./video-thumbnail.js";
 import { attachmentDocumentFormat, attachmentMedia } from "../attachment-types.js";
 import fileIcons from "../../assets/file-icons/extensions.json";
@@ -138,11 +140,10 @@ export function startWorkspace() {
 
   // ファイル送信と通常のAPIで認証エラー・サーバーエラーの表示を揃える。
   function apiResult(status, result) {
-    if (status === 401) throw new Error(accessAuth
-      ? "ログインし直してください。"
-      : "Webアクセストークンを確認してください。");
     if (status < 200 || status >= 300) {
-      const error = new Error(result?.error ?? "操作に失敗しました。");
+      const error = new Error(status === 401
+        ? (accessAuth ? "ログインし直してください。" : "Webアクセストークンを確認してください。")
+        : result?.error ?? "操作に失敗しました。");
       error.status = status;
       throw error;
     }
@@ -221,6 +222,12 @@ export function startWorkspace() {
   let searchMatches = [];
   let libraryItems = [];
   let searchSequence = 0;
+  let searchParameters;
+  let libraryPollTimer;
+  let libraryPolling = false;
+  let displayedRevision;
+  let checkedNote;
+  const libraryPollInterval = 30_000; // 表示中に外部の変更を確認する間隔。
   const dateFormat = new Intl.DateTimeFormat("ja-JP", { dateStyle: "medium" });
   const textOrder = new Intl.Collator("ja-JP", { sensitivity: "base" });
   const boardLayouts = new Map();
@@ -245,12 +252,15 @@ export function startWorkspace() {
   }
 
   // 選んだ表示範囲と並べ替えを維持し、遅い応答で画面を巻き戻さない。
-  async function refreshLibrary(append = false) {
+  async function refreshLibrary(append = false, background = false) {
+    if (!append && !background) displayedRevision = undefined;
     const sequence = ++libraryView.sequence;
     const list = element("library-items");
     const more = element("library-more");
-    more.disabled = true;
-    if (!append) {
+    const previousCount = background ? libraryItems.length : 0;
+    const options = background ? { signal: AbortSignal.timeout(15_000) } : undefined;
+    if (!background) more.disabled = true;
+    if (!append && !background) {
       libraryItems = [];
       renderCards(list, libraryItems);
       more.hidden = true;
@@ -258,7 +268,7 @@ export function startWorkspace() {
     }
     try {
       await ensureLibrary();
-      if (sequence !== libraryView.sequence) return;
+      if (sequence !== libraryView.sequence) return false;
       const params = new URLSearchParams({
         view: libraryView.trash ? "trash" : "all",
         label: libraryView.label,
@@ -266,25 +276,37 @@ export function startWorkspace() {
         direction: element("library-direction").value,
         offset: append ? libraryView.offset : 0,
       });
-      const { items, labels, nextOffset } = await request("/api/library?" + params);
-      if (sequence !== libraryView.sequence) return;
+      const { items, labels, nextOffset } = await request("/api/library?" + params, options);
+      if (sequence !== libraryView.sequence) return false;
+      let offset = nextOffset;
+      while (offset !== null && items.length < previousCount) {
+        params.set("offset", offset);
+        const page = await request("/api/library?" + params, options);
+        if (sequence !== libraryView.sequence) return false;
+        items.push(...page.items);
+        offset = page.nextOffset;
+      }
+      if (background && (element("library-browser").hidden || !canRefreshResults())) return false;
       renderLabelNavigation(element("library-labels"), labels, libraryView.label, (label) => openLibrary(false, label));
-      libraryItems = [...libraryItems, ...items];
+      libraryItems = append ? [...libraryItems, ...items] : items;
       renderCards(list, libraryItems);
-      libraryView.offset = nextOffset;
-      more.hidden = nextOffset === null;
+      libraryView.offset = offset;
+      more.hidden = offset === null;
       showStatus("library-status", list.children.length ? "" :
         libraryView.trash ? "ゴミ箱は空です。" : "表示する資料はありません。");
+      return true;
     } catch (error) {
-      if (sequence === libraryView.sequence) showStatus("library-status", error.message, true);
+      if (!background && sequence === libraryView.sequence) showStatus("library-status", error.message, true);
+      return false;
     } finally {
-      if (sequence === libraryView.sequence) more.disabled = false;
+      if (!background && sequence === libraryView.sequence) more.disabled = false;
     }
   }
 
   // 検索から戻る際も、選んでいたラベルまたはゴミ箱を開く。
   function openLibrary(trash = false, label = "") {
     searchSequence += 1;
+    searchParameters = undefined;
     searchMatches = [];
     libraryView.trash = trash;
     libraryView.label = label;
@@ -644,7 +666,7 @@ export function startWorkspace() {
   // ドロップしたファイルは、保存するまでメモの編集中の状態に保持する。
   function queueNoteFiles(files) {
     const draft = noteDraft;
-    if (!draft || draft.saving || newDocument?.saving || newDocument?.mode === "file" || !files.length) return;
+    if (!draft || draft.saving || newDocument?.saving || newDocument?.share || newDocument?.mode === "file" || !files.length) return;
     const pending = [...new Set([...draft.pendingFiles, ...files])];
     if (pending.length > 12) {
       showStatus("document-status", "添付は一度に12件まで追加できます。", true);
@@ -673,6 +695,17 @@ export function startWorkspace() {
   // 保存前の添付を取り消すか、保存済みの添付を次の保存で外す。
   function removeAttachment(file, saved) {
     if (!noteDraft || noteDraft.saving || newDocument?.saving) return;
+    if (newDocument?.share) {
+      const { share } = newDocument;
+      const index = share.attachments.indexOf(file);
+      if (index === -1) return;
+      share.attachments.splice(index, 1);
+      renderAttachments();
+      const adjacent = share.attachments[index] ?? share.attachments[index - 1];
+      const nextFocus = attachmentCards.get(adjacent)?.remove ?? element("document-save");
+      nextFocus.focus();
+      return;
+    }
     if (newDocument?.mode === "file") {
       newDocument.files = newDocument.files.filter((candidate) => candidate !== file);
       if (newDocument.noteFile === file) {
@@ -834,22 +867,26 @@ export function startWorkspace() {
   function renderAttachments(draft = noteDraft) {
     const list = element("document-attachments");
     const registeringFiles = Boolean(draft) && newDocument?.mode === "file";
+    const share = draft && newDocument?.share;
     const pending = draft?.pendingFiles ?? [];
-    const saved = draft?.note.attachments?.filter((file) => !draft.removedAttachments.has(file)) ?? [];
-    const files = registeringFiles ? newDocument.files : [...saved, ...pending];
+    const saved = share?.receiptId ? [] : share?.attachments
+      ?? draft?.note.attachments?.filter((file) => !draft.removedAttachments.has(file)) ?? [];
+    const files = registeringFiles ? newDocument.files : share?.attachments ?? [...saved, ...pending];
     const visible = new Set(files);
     for (const [file, entry] of attachmentCards) {
       if (visible.has(file)) continue;
       entry.dispose();
       attachmentCards.delete(file);
     }
-    attachmentDrop.hidden = !draft;
+    attachmentDrop.hidden = !draft || Boolean(share && !files.length);
     list.hidden = !files.length;
     list.setAttribute("aria-label", registeringFiles ? "登録するファイル" : "添付ファイル");
     const savedFiles = new Set(saved);
     for (const file of files) {
       if (!attachmentCards.has(file)) {
-        const previewable = !registeringFiles || canPreviewAttachment(file.name, file.type);
+        const previewable = share || registeringFiles
+          ? (savedFiles.has(file) ? canPreviewAttachment(file.fileName, file.mimeType) : canPreviewAttachment(file.name, file.type))
+          : true;
         const entry = createAttachmentCard(file, savedFiles.has(file), true, undefined, previewable);
         attachmentCards.set(file, entry);
         list.append(entry.card);
@@ -857,7 +894,7 @@ export function startWorkspace() {
       const entry = attachmentCards.get(file);
       const saving = Boolean(draft.saving || newDocument?.saving);
       entry.remove.disabled = saving;
-      if (registeringFiles && entry.previewable) entry.open.disabled = saving;
+      if ((registeringFiles || share) && entry.previewable) entry.open.disabled = saving;
     }
   }
 
@@ -880,6 +917,7 @@ export function startWorkspace() {
     const editing = Boolean(noteDraft) && !file;
     const saving = Boolean(noteDraft?.saving || newDocument?.saving);
     const format = noteDraft?.format ?? "text";
+    const shared = Boolean(newDocument?.share);
     const body = element("document-body");
     const rich = editing && format !== "text";
     body.hidden = file || rich;
@@ -915,8 +953,9 @@ export function startWorkspace() {
     element("note-images").hidden = !fileNoteOptions;
     for (const id of ["image-files", "image-folder"]) element(id).disabled = saving;
     element("retry").hidden = !activeDocument || !canRetryIndex(activeDocument.id);
-    element("document-create-tabs").hidden = !newDocument;
+    element("document-create-tabs").hidden = !newDocument || shared;
     element("text-mode").disabled = saving;
+    element("file-mode").hidden = shared;
     element("file-mode").disabled = saving;
     element("file-fields").hidden = !file;
     element("file").disabled = saving;
@@ -971,7 +1010,9 @@ export function startWorkspace() {
   function createDraftNoteFile() {
     const format = noteDraft.format;
     const content = editorContent(format);
-    return new File([content], NOTE_FILE_NAMES[format], { type: NOTE_MIME_TYPES[format] });
+    const share = newDocument?.share;
+    const body = share ? composeSharedNoteBody(content, share.summary, format) : content;
+    return new File([body], NOTE_FILE_NAMES[format], { type: NOTE_MIME_TYPES[format] });
   }
 
   // 保存が確定した下書きを片付け、開いていた一覧や検索結果へ戻る。
@@ -985,6 +1026,84 @@ export function startWorkspace() {
   // 一覧のラベルや検索語を維持したまま表示を更新する。
   function refreshDocumentResults() {
     return element("library-search").hidden ? refreshLibrary() : search();
+  }
+
+  // 一覧の操作中やモーダルの表示中は、カードやメニューを差し替えない。
+  function canRefreshResults() {
+    return !document.hidden && !document.querySelector("dialog[open]") && !documentMenuView
+      && !element("library-more").disabled && !element("search-button").disabled;
+  }
+
+  // 添付プレビューや確認画面が重なっている間は、開いているメモを差し替えない。
+  function canRefreshOpenNote() {
+    return !document.hidden && documentDialog.open && noteDraft && !newDocument && !noteDraft.saving
+      && !documentMenuView && document.querySelectorAll("dialog[open]").length === 1;
+  }
+
+  // 変更されたメモを表示中の画面に反映し、競合時は入力を残す。
+  async function refreshOpenNote(revision) {
+    if (!canRefreshOpenNote()) return;
+    const draft = noteDraft;
+    const { id } = activeDocument;
+    if (checkedNote?.draft === draft && checkedNote.revision === revision) return;
+    let note;
+    try {
+      note = await request("/api/notes/" + id, { signal: AbortSignal.timeout(10_000) });
+    } catch (error) {
+      if (error.status !== 404) throw error;
+    }
+    if (noteDraft !== draft || !canRefreshOpenNote()) return;
+    checkedNote = { draft, revision };
+    if (note?.trashedAt) {
+      showStatus("document-status", "このメモは別の画面でゴミ箱に移動されました。", true);
+      return;
+    }
+    if (!note || !note.editable) {
+      showStatus("document-status", "別の画面でメモが変更されました。一覧から開き直してください。", true);
+      return;
+    }
+    const existingAttachments = draft.note.attachments;
+    if (note.version === draft.note.version && note.updatedAt === draft.note.updatedAt
+        && formatNoteLabels(note.labels) === formatNoteLabels(draft.note.labels)
+        && note.attachments.length === existingAttachments.length
+        && note.attachments.every((file, index) => file.id === existingAttachments[index].id && file.path === existingAttachments[index].path)) return;
+    if (draft.dirty || documentLabelsChanged(draft) || draft.pendingFiles.length || draft.removedAttachments.size) {
+      showStatus("document-status", "別の画面でメモが更新されました。編集中の内容は保持しています。", true);
+      return;
+    }
+    draft.note = note;
+    draft.format = note.format;
+    renderNoteBody();
+    showStatus("document-status", "メモを更新しました。");
+  }
+
+  // 表示中の検索条件や一覧のページ数を引き継いで読み直す。
+  async function refreshVisibleResults(revision) {
+    if (revision === displayedRevision || !canRefreshResults()) return;
+    const refreshed = element("library-search").hidden ? await refreshLibrary(false, true) : await search(undefined, true);
+    if (refreshed) displayedRevision = revision;
+  }
+
+  // 表示中のタブだけ、一覧の変更番号を確認する。
+  function scheduleLibraryPoll() {
+    clearTimeout(libraryPollTimer);
+    if (!document.hidden && (!requireToken || webToken)) libraryPollTimer = setTimeout(pollLibrary, libraryPollInterval);
+  }
+
+  async function pollLibrary() {
+    if (document.hidden || libraryPolling || (requireToken && !webToken)) return;
+    clearTimeout(libraryPollTimer);
+    libraryPolling = true;
+    try {
+      const { revision } = await request("/api/library/revision", { signal: AbortSignal.timeout(10_000) });
+      if (!Number.isSafeInteger(revision)) return;
+      await Promise.allSettled([refreshOpenNote(revision), refreshVisibleResults(revision)]);
+    } catch {
+      // 接続が戻るまでは現在の表示と入力を保ち、次の確認で再試行する。
+    } finally {
+      libraryPolling = false;
+      scheduleLibraryPoll();
+    }
   }
 
   // 本文とラベルは別のパラメータとして、同じ保存要求で送る。
@@ -1308,27 +1427,93 @@ export function startWorkspace() {
   }
 
   // 既存メモと同じ本文欄で、新規作成を始める。
-  function openNewDocument() {
+  function openNewDocument(share) {
     closeDocumentMenu();
-    newDocument = { mode: "text", saving: false, files: [], noteFile: undefined };
+    newDocument = { mode: "text", saving: false, files: [], noteFile: undefined, share };
     activeDocument = null;
     activeDocumentDetails = null;
     registrationIndex = null;
     filePreview?.dispose();
     filePreview = null;
-    noteDraft = { note: { labels: [] }, format: "text", dirty: false, pendingFiles: [], removedAttachments: new Set() };
+    const format = Object.hasOwn(NOTE_MIME_TYPES, share?.format) ? share.format : "text";
+    noteDraft = { note: { labels: [] }, format, dirty: false, pendingFiles: [], removedAttachments: new Set() };
     richEditor.close();
-    element("document-title").textContent = "新規登録";
+    const title = element("document-title");
+    title.textContent = share ? "メモを保存" : "新規登録";
+    title.classList.toggle("visually-hidden", !share);
     const body = element("document-body");
     body.classList.remove("document-media-file");
-    body.replaceChildren();
+    body.textContent = format === "text" ? share?.text ?? "" : "";
+    if (format !== "text") richEditor.load(format, share?.text ?? "");
     documentDialog.style.removeProperty("--document-media-ratio");
     for (const id of ["document-labels", "file", "image-files", "image-folder"]) element(id).value = "";
+    element("document-labels").value = share?.labels ?? "";
+    element("document-shared-source").hidden = !share?.summary;
+    element("document-shared-source-label").textContent = share?.sourceLabel ?? "";
+    element("document-shared-source-value").textContent = share?.summary ?? "";
+    documentDialog.toggleAttribute("data-shared-note", Boolean(share));
     element("note-images").open = false;
     showStatus("document-index-status", "");
     setMode("text");
     documentDialog.showModal();
-    element("document-body").focus();
+    if (format === "text") body.focus();
+    else richEditor.focus();
+  }
+
+  // 共有元の内容を読み、通常の編集モーダルに本文とラベルの入力欄を開く。
+  async function openIncomingShare() {
+    if (location.pathname !== shareComposerPath) return;
+    let pending;
+    try { pending = JSON.parse(sessionStorage.getItem(shareComposerResumeKey)); } catch {}
+    const ticket = location.hash.slice(1) || pending?.ticket;
+    if (!/^[a-f0-9]{32}$/.test(ticket ?? "")) {
+      showStatus("library-status", "共有メニューから開き直してください。", true);
+      return;
+    }
+    history.replaceState(null, "", "#" + ticket);
+    try {
+      const result = await requestIncomingShare("read", { ticket });
+      if (result.url) return history.replaceState(null, "", "/");
+      const { text, labels, format, attachmentIds } = pending?.ticket === ticket ? pending : {};
+      if (!Array.isArray(result.attachments)) throw new Error("共有された添付情報を読み込めませんでした。開き直してください。");
+      const attachments = attachmentIds
+        ? result.attachments.filter(({ id }) => attachmentIds.includes(id))
+        : result.attachments;
+      const sourceLabel = /^https?:\/\//i.test(result.shared) ? "共有したURL" : "共有した文章";
+      openNewDocument({ ticket, text, labels, format, sourceLabel, summary: result.shared, attachments });
+      try { sessionStorage.removeItem(shareComposerResumeKey); } catch {}
+    } catch (error) {
+      showStatus("library-status", error.message, true);
+    }
+  }
+
+  // Windows・Androidから共有されたファイルを端末に保持したまま、既存のメモ編集画面へ渡す。
+  function openBrowserShare(receipt, pending, clearLocation) {
+    const fileIndexes = new Map(receipt.files.map((file, index) => [file, index]));
+    const attachments = receipt.files.filter((_, index) => pending?.indexes?.includes(index) ?? true);
+    const sourceLabel = /^https?:\/\//i.test(receipt.text) ? "共有したURL" : "共有した文章";
+    openNewDocument({
+      receiptId: receipt.id, attachments, fileIndexes, clearLocation,
+      sourceLabel, summary: receipt.text, text: pending?.text, labels: pending?.labels, format: pending?.format,
+    });
+  }
+
+  // 認証が切れた場合は入力を同じタブに退避し、共有ページのログイン案内へ戻す。
+  async function requestIncomingShare(action, fields) {
+    const response = await fetch(shareComposerPath, {
+      method: "POST", mode: "same-origin", cache: "no-store",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action, ...fields }),
+    });
+    if (response.status === 401) {
+      try {
+        const key = shareComposerResumeKey;
+        const pending = JSON.parse(sessionStorage.getItem(key));
+        if (action === "save" || pending?.ticket !== fields.ticket) sessionStorage.setItem(key, JSON.stringify(fields));
+        location.reload();
+      } catch {}
+    }
+    return apiResult(response.status, await response.json().catch(() => null));
   }
 
   // 新規作成の間だけ、タブに応じて本文欄とファイル欄を切り替える。
@@ -1580,6 +1765,34 @@ export function startWorkspace() {
     }
   }
 
+  // 確定した分割アップロードを引き継ぎ、共有内容を一件のメモとして保存する。
+  function saveBrowserShare(share, content, format) {
+    if (share.attachments.length > 12) throw new Error("添付は一度に12件まで追加できます。");
+    if (share.attachments.some((file) => file.size > uploadLimit)) throw new Error(uploadLimitMessage());
+    return finishReceivedShare(share.receiptId, async (receipt) => {
+      const uploadedIds = { ...receipt.uploadedIds };
+      for (const file of share.attachments) {
+        const id = uploadedIds[share.fileIndexes.get(file)];
+        if (id) uploadedDraftFiles.set(file, id);
+      }
+      const body = composeSharedNoteBody(content, share.summary, format);
+      if (!body && !share.attachments.length) throw new Error("本文を入力してください。");
+      const form = noteForm(format, body || (format === "html" ? "<p>添付ファイル</p>" : "添付ファイル"), NOTE_FILE_NAMES[format], true);
+      await appendDraftFiles(form, share.attachments);
+      let changed = false;
+      for (const file of share.attachments) {
+        const index = share.fileIndexes.get(file);
+        const id = uploadedDraftFiles.get(file);
+        if (id && uploadedIds[index] !== id) {
+          uploadedIds[index] = id;
+          changed = true;
+        }
+      }
+      if (changed) await rememberShareUploads(receipt, uploadedIds);
+      return request("/api/notes", { method: "POST", body: form });
+    });
+  }
+
   // 部分一致と意味検索のいずれかの索引が処理中かを判定する。
   function indexing(value) {
     return value.searchStatus === "indexing" || waiting.has(value.indexStatus) || waiting.has(value.semanticStatus);
@@ -1679,8 +1892,9 @@ export function startWorkspace() {
     const draft = newDocument;
     if (!draft || draft.saving) return;
     if (draft.mode === "file") return registerFiles(draft);
-    const content = editorContent(noteDraft.format);
-    if (!content.trim()) {
+    const { format } = noteDraft;
+    const content = editorContent(format);
+    if (!draft.share && !content.trim()) {
       showStatus("document-status", "本文を入力してください。", true);
       return;
     }
@@ -1689,11 +1903,35 @@ export function startWorkspace() {
     showStatus("document-status", "保存しています…");
     let result;
     try {
-      const format = noteDraft.format;
-      const form = noteForm(format, content, NOTE_FILE_NAMES[format], true);
-      await appendDraftFiles(form, noteDraft.pendingFiles);
-      result = await request("/api/notes", { method: "POST", body: form });
+      if (draft.share?.receiptId) {
+        result = await saveBrowserShare(draft.share, content, format);
+        draft.share.clearLocation();
+      } else if (draft.share) {
+        await requestIncomingShare("save", {
+          ticket: draft.share.ticket, text: content, format, labels: element("document-labels").value,
+          attachmentIds: draft.share.attachments.map(({ id }) => id),
+        });
+        history.replaceState(null, "", "/");
+        closeSavedDocument();
+        await refreshDocumentResults();
+        return;
+      } else {
+        const form = noteForm(format, content, NOTE_FILE_NAMES[format], true);
+        await appendDraftFiles(form, noteDraft.pendingFiles);
+        result = await request("/api/notes", { method: "POST", body: form });
+      }
     } catch (error) {
+      if (error.status === 401 && apiPrefix && draft.share?.receiptId) {
+        try {
+          const share = draft.share;
+          sessionStorage.setItem(webShareResumeKey, JSON.stringify({
+            id: share.receiptId, text: content, format, labels: element("document-labels").value,
+            indexes: share.attachments.map((file) => share.fileIndexes.get(file)),
+          }));
+          location.reload();
+          return;
+        } catch {}
+      }
       draft.saving = false;
       updateEditorControls();
       showStatus("document-status", error.message, true);
@@ -1728,36 +1966,43 @@ export function startWorkspace() {
   }
 
   // 検索は上部バーから実行し、結果のカードから資料を開けるようにする。
-  async function search(event) {
+  async function search(event, background = false) {
     event?.preventDefault();
-    const query = element("query").value.trim();
+    const params = background ? searchParameters : {
+      query: element("query").value.trim(), mode: semanticEnabled ? element("search-mode").value : "text", includeLibrary: true,
+    };
     const button = element("search-button");
-    if (button.disabled) return;
-    if (!query) {
+    if (button.disabled || !params) return false;
+    if (!params.query) {
       openLibrary(libraryView.trash, libraryView.label);
-      return;
+      return false;
     }
     const sequence = ++searchSequence;
-    searchMatches = [];
-    renderSearchMatches();
-    button.disabled = true;
-    element("library-browser").hidden = true;
-    element("library-search").hidden = false;
-    element("board-compose").hidden = true;
-    element("library-back").hidden = false;
-    element("search-modes").hidden = !semanticEnabled;
-    element("library-title").textContent = "検索結果";
-    element("search-status").classList.remove("visually-hidden");
-    showStatus("search-status", "検索しています…");
+    if (!background) {
+      displayedRevision = undefined;
+      searchParameters = params;
+      searchMatches = [];
+      renderSearchMatches();
+      button.disabled = true;
+      element("library-browser").hidden = true;
+      element("library-search").hidden = false;
+      element("board-compose").hidden = true;
+      element("library-back").hidden = false;
+      element("search-modes").hidden = !semanticEnabled;
+      element("library-title").textContent = "検索結果";
+      element("search-status").classList.remove("visually-hidden");
+      showStatus("search-status", "検索しています…");
+    }
     try {
       await ensureLibrary();
-      if (sequence !== searchSequence) return;
+      if (sequence !== searchSequence) return false;
       const { results: matches, semanticUnavailable } = await request("/api/search", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ query, mode: semanticEnabled ? element("search-mode").value : "text", includeLibrary: true }),
+        body: JSON.stringify(params),
+        ...(background ? { signal: AbortSignal.timeout(15_000) } : {}),
       });
-      if (sequence !== searchSequence) return;
+      if (sequence !== searchSequence || (background && !canRefreshResults())) return false;
       const message = matches.length ? matches.length + "件見つかりました。" : "一致する資料がありません。";
       showStatus("search-status", semanticUnavailable ? message + " 意味検索は利用できず、部分一致のみの結果です。" : message,
         semanticUnavailable);
@@ -1769,10 +2014,12 @@ export function startWorkspace() {
         ...match,
       }));
       renderSearchMatches();
+      return true;
     } catch (error) {
-      if (sequence === searchSequence) showStatus("search-status", error.message, true);
+      if (!background && sequence === searchSequence) showStatus("search-status", error.message, true);
+      return false;
     } finally {
-      if (sequence === searchSequence) button.disabled = false;
+      if (!background && sequence === searchSequence) button.disabled = false;
     }
   }
 
@@ -1781,7 +2028,7 @@ export function startWorkspace() {
     else renderSearchMatches();
   }
 
-  element("open-register").addEventListener("click", openNewDocument);
+  element("open-register").addEventListener("click", () => openNewDocument());
   const settingsMenu = element("settings-dropdown");
   const importDialog = element("import-dialog");
   element("open-import").addEventListener("click", () => {
@@ -1834,10 +2081,19 @@ export function startWorkspace() {
     if (!headerImport.contains(event.target)) toggleImportPopup(false);
   });
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) clearTimeout(importPollTimer);
-    else pollImports();
+    if (document.hidden) {
+      clearTimeout(importPollTimer);
+      clearTimeout(libraryPollTimer);
+    } else {
+      pollImports();
+      void pollLibrary();
+    }
   });
   window.addEventListener("online", pollImports);
+  window.addEventListener("online", pollLibrary);
+  document.addEventListener("close", (event) => {
+    if (event.target instanceof HTMLDialogElement && !document.querySelector("dialog[open]")) void pollLibrary();
+  }, true);
   // 閉じる操作では一覧に戻り、歯車にフォーカスを戻す。
   importDialog.addEventListener("close", () => element("open-settings").focus());
   element("library-all").addEventListener("click", () => openLibrary());
@@ -2013,12 +2269,14 @@ export function startWorkspace() {
   let documentExitFocus;
   // 確認を表示している間は、背後の本文とフッターを操作できないようにする。
   function setDocumentExitVisible(visible) {
-    closeConfirmation.hidden = !visible;
     documentDialog.querySelector(".note-sheet").inert = visible;
     documentDialog.querySelector(".note-footer").inert = visible;
+    if (!visible) closeConfirmation.close();
+    else if (newDocument?.share) closeConfirmation.showModal();
+    else closeConfirmation.show();
   }
 
-  // 変更がある場合は、ブラウザの確認ダイアログを使わず編集画面内で確認する。
+  // 未保存の共有内容や編集がある場合は、編集画面内で確認する。
   function requestDocumentExit(action) {
     if (documentDialog.open && noteDraft) {
       if (noteDraft.saving || newDocument?.saving || pendingDocumentExit) return;
@@ -2026,7 +2284,7 @@ export function startWorkspace() {
         || ["image-files", "image-folder"].some((id) => element(id).files.length));
       const bodyChanged = newDocument ? Boolean(editorContent(noteDraft.format).trim()) : noteDraft.dirty;
       const labelsChanged = newDocument ? Boolean(element("document-labels").value.trim()) : documentLabelsChanged(noteDraft);
-      if (bodyChanged || labelsChanged || selectedFiles
+      if (newDocument?.share || bodyChanged || labelsChanged || selectedFiles
         || noteDraft.pendingFiles.length || noteDraft.removedAttachments.size) {
         documentExitFocus = documentMenu.matches(":popover-open") ? documentMenuView.trigger : document.activeElement;
         closeDocumentMenu();
@@ -2046,13 +2304,41 @@ export function startWorkspace() {
   }
 
   element("note-keep-editing").addEventListener("click", returnToDocumentEditor);
+  closeConfirmation.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    returnToDocumentEditor();
+  });
   element("note-discard").addEventListener("click", () => {
     const action = pendingDocumentExit;
     returnToDocumentEditor();
     action?.();
   });
+  // 共有メモの破棄も、既存の閉じる操作から行う。
+  async function closeDocument() {
+    const draft = newDocument;
+    if (!draft?.share) return documentDialog.close();
+    if (draft.saving) return;
+    draft.saving = true;
+    updateEditorControls();
+    try {
+      if (draft.share.receiptId) {
+        await finishReceivedShare(draft.share.receiptId);
+        draft.share.clearLocation();
+        closeSavedDocument();
+        return;
+      }
+      const result = await requestIncomingShare("cancel", { ticket: draft.share.ticket });
+      location.replace(result.url);
+    } catch (error) {
+      draft.saving = false;
+      updateEditorControls();
+      showStatus("document-status", error.message, true);
+    }
+  }
+
   element("document-close").addEventListener("click", () => {
-    requestDocumentExit(() => documentDialog.close());
+    requestDocumentExit(closeDocument);
   });
   documentDialog.addEventListener("close", () => {
     if (documentDialog.open) return;
@@ -2064,13 +2350,16 @@ export function startWorkspace() {
     richEditor.close();
     filePreview?.dispose();
     filePreview = null;
+    documentDialog.removeAttribute("data-shared-note");
+    element("document-title").classList.add("visually-hidden");
+    element("document-shared-source").hidden = true;
     renderAttachments(null);
   });
   documentDialog.addEventListener("cancel", (event) => {
     event.preventDefault();
     if (documentMenu.matches(":popover-open")) closeDocumentMenu(true);
     else if (pendingDocumentExit) returnToDocumentEditor();
-    else requestDocumentExit(() => documentDialog.close());
+    else requestDocumentExit(closeDocument);
   });
   element("text-mode").addEventListener("click", () => setMode("text"));
   element("file-mode").addEventListener("click", () => setMode("file"));
@@ -2134,7 +2423,13 @@ export function startWorkspace() {
       button.disabled = false;
     }
   });
-  const showReceivedShare = setupShareInbox({ request, onSaved: refreshDocumentResults, showStatus });
+  // Windows・Androidの共有受信を共通のメモ編集画面へつなぐ。
+  const sharePlatform = navigator.userAgentData?.platform;
+  const useShareComposer = sharePlatform === "Windows" || sharePlatform === "Android"
+    || /\b(?:Windows NT|Android)\b/.test(navigator.userAgent);
+  const showReceivedShare = setupShareInbox({
+    request, onSaved: refreshDocumentResults, showStatus, openDraft: useShareComposer ? openBrowserShare : undefined,
+  });
   element("preview-label").hidden = requireToken || accessAuth;
   element("login").hidden = !requireToken;
   if (requireToken) {
@@ -2156,6 +2451,7 @@ export function startWorkspace() {
         if (showReceivedShare) void showReceivedShare();
         else element("query").focus();
         void refreshLibrary().then(openLinkedDocument);
+        scheduleLibraryPoll();
       } catch (error) {
         webToken = "";
         showStatus("login-status", error.message, true);
@@ -2199,7 +2495,13 @@ export function startWorkspace() {
         });
       }
     }
-    void refreshLibrary().then(openLinkedDocument);
+    if (location.pathname === shareComposerPath) {
+      void refreshLibrary();
+      void openIncomingShare();
+    } else {
+      void refreshLibrary().then(openLinkedDocument);
+    }
+    scheduleLibraryPoll();
     pollImports();
     void showReceivedShare?.();
   }
