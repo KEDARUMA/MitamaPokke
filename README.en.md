@@ -186,12 +186,9 @@ For an existing local environment, apply migrations and open **Settings → Sear
 
 Bind `VECTORIZE` to the Worker to select nearby candidates from Vectorize and check each item’s visibility and latest passages in D1. Keep the embeddings in D1 for synchronization retries and for local semantic search without a Vectorize binding.
 
-The existing project configuration uses the `production` environment in `wrangler.jsonc`. A redeploy retains secrets set during initial deployment.
+Deployments created with the setup CLI use the destination saved in `.wrangler/cloudflare-setup/`. For a manual deployment, use the same `wrangler.self-hosted.jsonc` you originally deployed with.
 
-```sh
-npx wrangler d1 migrations apply DB --remote --env production
-npx wrangler deploy --env production
-```
+To create an index for a new Cloudflare environment, follow these steps.
 
 1. For a new environment, create the index and metadata index in the same Cloudflare account as the production Worker.
 

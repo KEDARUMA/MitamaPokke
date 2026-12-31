@@ -186,12 +186,7 @@ MCPでは `get_original` で状態を確認し、`search_originals` で本文を
 
 本番Workerに `VECTORIZE` をバインドすると、意味検索はVectorizeから近い候補を取得し、D1で資料の公開状態と最新の断片を確認します。ベクトルはD1にも保存し、同期の再試行に使います。Vectorizeのバインディングがないローカル環境では、D1のベクトルで検索できます。
 
-作成済みの本番環境は `wrangler.jsonc` の `production` に設定しています。本番用D1のマイグレーションと再デプロイには `--env production` を指定します。初回デプロイで設定したシークレットは、通常の再デプロイでも保持されます。
-
-```sh
-npx wrangler d1 migrations apply DB --remote --env production
-npx wrangler deploy --env production
-```
+セットアップCLIで公開した環境は、`.wrangler/cloudflare-setup/` に保存したデプロイ先を使います。手動で作った環境では、デプロイ時と同じ `wrangler.self-hosted.jsonc` を指定します。
 
 新しいCloudflare環境を構築する場合は、以下の手順で索引を作成します。
 
