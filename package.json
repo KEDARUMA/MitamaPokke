@@ -12,7 +12,6 @@
     "setup:cloudflare-ja": "node scripts/setup-cloudflare.mjs --japanese",
     "dev": "wrangler dev --local",
     "dev:preview": "wrangler dev --local --ip 127.0.0.1 --var LOCAL_WEB_PREVIEW:1",
-    "dev:media": "node --env-file=.dev.vars scripts/media-local.mjs",
     "dev:documents": "node --env-file=.dev.vars scripts/documents-local.mjs",
     "db:migrate": "wrangler d1 migrations apply DB --local",
     "build:web": "node scripts/build-web.mjs",

@@ -1,5 +1,6 @@
 // 既存のAPIと取り込み履歴が返す案内の訳文。
 export const errorMessages = `
+音声・動画の索引処理を予約できませんでした。|Could not queue audio or video indexing.|无法将音频或视频加入索引队列。|ऑडियो या वीडियो को इंडेक्सिंग कतार में नहीं जोड़ा जा सका।|No se pudo poner en cola la indexación de audio o vídeo.
 原本の処理に失敗しました。|Could not process the original file.|无法处理原始文件。|मूल फ़ाइल प्रोसेस नहीं हो सकी।|No se pudo procesar el archivo original.
 原本が見つかりません。|The original file was not found.|找不到原始文件。|मूल फ़ाइल नहीं मिली।|No se encontró el archivo original.
 ミタマポッケに送る認証情報を確認してください。|Check the credentials for Send to MitamaPokke.|请检查“发送到 MitamaPokke”的凭据。|MitamaPokke पर भेजने की क्रेडेंशियल जाँचें।|Comprueba las credenciales de Enviar a MitamaPokke.

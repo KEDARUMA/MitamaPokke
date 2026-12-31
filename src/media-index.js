@@ -1,69 +1,122 @@
-import { RequestError } from "./originals.js";
-import { embedText, embedVideoClips, transcribeSpeech } from "./workers-ai.js";
+import { embedOriginalMedia } from "./workers-ai.js";
 
-// 変換できるメディア形式を判定する。
-const MEDIA_EXTENSIONS = /\.(aac|flac|m4a|mkv|mov|mp3|mp4|oga|ogg|wav|webm)$/i;
-const MEDIA_MIME_TYPES = /^(audio\/(aac|flac|mp4|mpeg|ogg|wav|wave|webm|x-m4a|x-wav)|video\/(mp4|quicktime|webm|x-matroska))$/i;
+// 原本を直接送れる形式と、モデルの文脈上限に余裕を持たせた運用上限。
+const FORMATS = [
+  { kind: "audio", extension: "wav", mimes: ["audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave"], maxSeconds: 240 },
+  { kind: "video", extension: "mp4", mimes: ["video/mp4"], maxSeconds: 45 },
+];
+const MAX_MEDIA_BYTES = 8 * 1024 ** 2;
+const MAX_HEADER_ENTRIES = 256;
 
-// 変換サービスを有効にした環境だけ、音声と動画を意味索引に追加する。
-export function timedMediaEnabled(env, object) {
-  const { fileName = "", mimeType = "" } = object.customMetadata ?? {};
-  return typeof env.MEDIA_API_TOKEN === "string" && env.MEDIA_API_TOKEN.length >= 32
-    && (MEDIA_MIME_TYPES.test(mimeType)
-      || (mimeType === "application/octet-stream" && MEDIA_EXTENSIONS.test(fileName)));
+// 旧方式の索引や対象外の状態を、対応する原本だけ再計算する。
+export const DIRECT_MEDIA_INDEX_VERSION = 4;
+
+// 原本の台帳に保存されたMIME型を使い、不明な場合は拡張子から補う。
+export function directMediaFormat({ fileName = "", mimeType = "" } = {}) {
+  const mime = mimeType.toLowerCase();
+  return FORMATS.find(({ extension, mimes }) => mimes.includes(mime)
+    || (mime === "application/octet-stream" && fileName.toLowerCase().endsWith("." + extension)));
 }
 
-// 時刻付き発言と動画区間を索引に渡す。変換先はループバックに固定する。
-export async function embedTimedMedia(env, object) {
-  let response;
-  try {
-    response = await fetch("http://127.0.0.1:8793/prepare", {
-      method: "POST",
-      body: object.body,
-      headers: { authorization: "Bearer " + env.MEDIA_API_TOKEN },
-      redirect: "error",
-      signal: AbortSignal.timeout(25_000),
-    });
-  } catch {
-    throw new RequestError(502, "ローカルの音声・動画変換サービスに接続できませんでした。");
-  }
-  if (response.status === 422) {
-    await response.body?.cancel();
-    return [];
-  }
-  if (!response.ok) {
-    await response.body?.cancel();
-    throw new RequestError(502, "ローカルの音声・動画変換に失敗しました。");
-  }
-  const { wav, clips } = await response.json();
-  const [speech, scenes] = await Promise.all([
-    wav ? embedSpeech(env, wav) : [],
-    embedScenes(env, clips),
-  ]);
-  return [...speech, ...scenes];
+// 既存原本の再索引でも、登録時と同じ形式を対象にする。
+export function directMediaSql(item) {
+  const mime = `lower(${item}.mime_type)`;
+  const formats = FORMATS.map(({ extension, mimes }) => `(${mime} IN (${mimes.map((value) => "'" + value + "'").join(", ")})
+    OR (${mime} = 'application/octet-stream' AND lower(${item}.file_name) GLOB '*.${extension}'))`);
+  return "(" + formats.join(" OR ") + ")";
 }
 
-// 発言の時刻を保ったまま、通常の本文と同じモデルで索引化する。
-async function embedSpeech(env, wav) {
-  const segments = await transcribeSpeech(env, wav);
-  const result = [];
-  for (let offset = 0; offset < segments.length; offset += 12) {
-    const batch = segments.slice(offset, offset + 12);
-    const vectors = await embedText(env, batch.map(({ text }) => "title: none | text: " + text));
-    result.push(...batch.map((segment, index) => ({ ...segment, embedding: vectors[index], modality: "text" })));
+// 原本の大きさと再生時間を検査し、変換せずに一つのベクトルを作る。
+export async function indexOriginalMedia(env, object, format) {
+  if (object.size === 0 || object.size > MAX_MEDIA_BYTES) {
+    await object.body.cancel();
+    return null;
   }
-  return result;
+  const bytes = new Uint8Array(await object.arrayBuffer());
+  const view = new DataView(bytes.buffer);
+  const seconds = format.kind === "audio" ? wavDuration(view) : mp4Duration(view);
+  if (!Number.isFinite(seconds) || seconds <= 0 || seconds > format.maxSeconds) return null;
+  return {
+    text: object.customMetadata.fileName || "",
+    modality: format.kind === "audio" ? "text" : "image",
+    mediaKind: format.kind,
+    embedding: await embedOriginalMedia(env, format.kind, bytes.toBase64()),
+  };
 }
 
-// 4秒ごとの動画を直接埋め込み、ヒットした区間を返せるようにする。
-async function embedScenes(env, clips) {
-  const result = [];
-  for (let offset = 0; offset < clips.length; offset += 4) {
-    const batch = clips.slice(offset, offset + 4);
-    const vectors = await embedVideoClips(env, batch);
-    result.push(...batch.map(({ start, end }, index) => ({
-      text: "動画の場面", start, end, embedding: vectors[index], modality: "image",
-    })));
+// RIFF/WAVEのPCM音声は、データの長さと毎秒のバイト数から秒数を読む。
+function wavDuration(view) {
+  if (view.byteLength < 12 || tag(view, 0) !== "RIFF" || tag(view, 8) !== "WAVE") return;
+  const limit = view.getUint32(4, true) + 8;
+  if (limit > view.byteLength) return;
+  let bytesPerSecond;
+  let dataBytes;
+  for (let offset = 12, entries = 0; offset + 8 <= limit && entries < MAX_HEADER_ENTRIES; entries++) {
+    const length = view.getUint32(offset + 4, true);
+    const start = offset + 8;
+    if (start + length > limit) return;
+    const type = tag(view, offset);
+    if (type === "fmt " && length >= 16) {
+      if (view.getUint16(start, true) !== 1) return;
+      bytesPerSecond = view.getUint32(start + 4, true) * view.getUint16(start + 12, true);
+    } else if (type === "data") {
+      dataBytes = length;
+    }
+    if (bytesPerSecond && dataBytes !== undefined) return dataBytes / bytesPerSecond;
+    offset = start + length + (length % 2);
   }
-  return result;
+}
+
+// MP4のムービーヘッダーを読み、映像トラックを持つ完結した原本だけを扱う。
+function mp4Duration(view) {
+  const file = readBoxes(view, 0, view.byteLength);
+  if (!file.some(({ type }) => type === "ftyp") || !file.some(({ type }) => type === "mdat")
+      || file.some(({ type }) => type === "moof")) return;
+  const movie = file.find(({ type }) => type === "moov");
+  if (!movie) return;
+  const children = readBoxes(view, movie.start, movie.end);
+  const header = children.find(({ type }) => type === "mvhd");
+  if (!header || header.start >= header.end) return;
+  const version = view.getUint8(header.start);
+  const start = header.start + (version === 1 ? 20 : 12);
+  if (version > 1 || start + (version === 1 ? 12 : 8) > header.end) return;
+  const timescale = view.getUint32(start);
+  const duration = version === 1 ? Number(view.getBigUint64(start + 4)) : view.getUint32(start + 4);
+  if (!timescale || !Number.isSafeInteger(duration)) return;
+  const video = children.some((track) => {
+    if (track.type !== "trak") return false;
+    const media = readBoxes(view, track.start, track.end).find(({ type }) => type === "mdia");
+    if (!media) return false;
+    return readBoxes(view, media.start, media.end).some(({ type, start, end }) =>
+      type === "hdlr" && start + 12 <= end && tag(view, start + 8) === "vide");
+  });
+  return video ? duration / timescale : undefined;
+}
+
+// ボックスの長さを親の範囲に限定してヘッダーをたどる。
+function readBoxes(view, offset, end) {
+  const boxes = [];
+  while (offset < end) {
+    if (offset + 8 > end || boxes.length >= MAX_HEADER_ENTRIES) return [];
+    const type = tag(view, offset + 4);
+    let length = view.getUint32(offset);
+    let headerBytes = 8;
+    if (length === 1) {
+      headerBytes = 16;
+      if (offset + headerBytes > end) return [];
+      length = Number(view.getBigUint64(offset + 8));
+    } else if (length === 0) {
+      length = end - offset;
+    }
+    if (length < headerBytes || length > end - offset) return [];
+    boxes.push({ type, start: offset + headerBytes, end: offset + length });
+    offset += length;
+  }
+  return boxes;
+}
+
+// コンテナヘッダーの4文字コードを読む。
+function tag(view, offset) {
+  return String.fromCharCode(view.getUint8(offset), view.getUint8(offset + 1),
+    view.getUint8(offset + 2), view.getUint8(offset + 3));
 }

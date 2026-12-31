@@ -216,13 +216,13 @@ To create an index for a new Cloudflare environment, follow these steps.
 
 After an item is added or edited, later scheduled runs sync its new embeddings. Search selects similar passages by type and can fetch more candidates when the results are dominated by a few items or by items in the trash. Result counts may be below ten when Vectorize query or filter limits are reached.
 
-### Audio and video search with timestamps
+### Search audio and video by content
 
-Install FFmpeg and ffprobe. Set `MEDIA_API_TOKEN` to a separate random value in `.dev.vars`. Run `npm run db:migrate`, then start `npm run dev:media` and `npm run dev:preview` in separate terminals.
+MitamaPokke sends each original to EmbeddingGemma 2 in Cloudflare Workers AI and indexes the file as a whole. Try searches such as “piano music” or “a video of a waterfall.” Open an attachment from the results to play it from the beginning in the existing preview.
 
-The local service extracts mono WAV audio for Whisper transcription in Workers AI. It splits the video track into four-second segments. EmbeddingGemma 2 indexes the transcript and video segments.
+The initial scope is uncompressed PCM WAV up to four minutes and standard MP4 with a video track and readable duration up to 45 seconds. Both formats have an 8 MiB limit. Reindex existing files under **Settings → Search index → Build or retry**. You can still search other files by name and other metadata.
 
-Semantic search returns the closest passage or scene for each file. Matches include the original link, `startSeconds`, `endSeconds`, and `matchType` (`speech` or `scene`). The initial cosine thresholds are 0.72 for speech and 0.66 for scenes. Existing media can be reindexed. The proof of concept supports files up to 8 MiB and 60 seconds.
+This feature uses the existing Worker and queue. It can run on Workers Free within the free allowances for the services it uses, including Workers AI, R2, and Vectorize.
 
 ### Search PDF and Excel by location
 

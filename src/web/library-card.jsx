@@ -44,9 +44,8 @@ export function LibraryCardBody({ item, formatLocation, imageUrl, videoUrl, rend
   return <div><h3>{renderOpen(content, label)}</h3></div>;
 }
 
-// 検索で一致したページや発言の時刻を抜粋に添える。
+// 検索で一致した文書上の位置を抜粋に添える。
 export function matchLocation(match) {
-  if (match.matchType) return t("{start}〜{end}秒　", { start: match.startSeconds, end: match.endSeconds });
   if (match.location?.page) return t("PDF {page}ページ　", { page: match.location.page });
   if (match.location?.sheetName) return t("{name} シート {range}　", { name: match.location.sheetName, range: match.location.cellRange });
   return "";

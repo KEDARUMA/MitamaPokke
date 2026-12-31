@@ -65,6 +65,7 @@ async function migrate(worker) {
     "0013_attachment_only.sql", "0014_search_content.sql", "0015_vectorize.sql", "0016_instance_owner.sql",
     "0017_instance_setup_reset.sql", "0018_owner_login.sql", "0019_owner_oauth_provider.sql", "0020_expand_owner_oauth_providers.sql",
     "0021_link_owner_oauth_account.sql", "0022_background_import.sql", "0023_library_revision.sql", "0024_note_pins.sql",
+    "0025_scene_match_time.sql", "0026_audio_search.sql", "0027_direct_media_search.sql",
   ]) {
     const sql = await readFile(new URL("../migrations/" + file, import.meta.url), "utf8");
     const statements = unstable_splitSqlQuery(sql);
@@ -1229,65 +1230,101 @@ test("Vectorizeは既存のベクトルを再利用し、同期の再試行・�
   assert.deepEqual(await search(), [{ id: originalId, excerpt: "編集後", score: 1 }]);
 });
 
-test("動画の発言と映像を別々に検索し、該当区間と原本を返す", async () => {
-  const mediaToken = "local-media-test-token-".padEnd(32, "0");
+test("音声と動画の原本を直接索引化し、以前に対象外だったファイルを再検索できる", async () => {
+  // モデルへ渡る原本を照合するため、秒数を読み取れる最小限のテストデータを用意する。
+  const pcm = Buffer.alloc(44 + 320);
+  pcm.write("RIFF", 0);
+  pcm.writeUInt32LE(pcm.length - 8, 4);
+  pcm.write("WAVEfmt ", 8);
+  pcm.writeUInt32LE(16, 16);
+  pcm.writeUInt16LE(1, 20);
+  pcm.writeUInt16LE(1, 22);
+  pcm.writeUInt32LE(16000, 24);
+  pcm.writeUInt32LE(32000, 28);
+  pcm.writeUInt16LE(2, 32);
+  pcm.writeUInt16LE(16, 34);
+  pcm.write("data", 36);
+  pcm.writeUInt32LE(320, 40);
+
+  const box = (name, ...parts) => {
+    const header = Buffer.alloc(8);
+    header.writeUInt32BE(8 + parts.reduce((sum, part) => sum + part.length, 0), 0);
+    header.write(name, 4);
+    return Buffer.concat([header, ...parts]);
+  };
+  const movieHeader = Buffer.alloc(20);
+  movieHeader.writeUInt32BE(1000, 12);
+  movieHeader.writeUInt32BE(9000, 16);
+  const handler = Buffer.alloc(12);
+  handler.write("vide", 8);
+  const mp4 = Buffer.concat([
+    box("ftyp", Buffer.from("isom")),
+    box("moov", box("mvhd", movieHeader), box("trak", box("mdia", box("hdlr", handler)))),
+    box("mdat", Buffer.from([1, 2, 3])),
+  ]);
+
+  const examples = [
+    { name: "sound.wav", mime: "application/octet-stream", bytes: pcm, query: "ピアノの曲",
+      input: { type: "input_audio", input_audio: { format: "wav", data: pcm.toString("base64") } } },
+    { name: "scene.mp4", mime: "video/mp4", bytes: mp4, query: "滝の映像",
+      input: { type: "video_url", video_url: { url: "data:video/mp4;base64," + mp4.toString("base64") } } },
+  ];
+  let indexed = 0;
   const worker = new Miniflare(convertV4MiniflareOptions({
     ...workerOptions,
+    queueProducers: { IMPORT_QUEUE: "media-jobs" },
+    queueConsumers: { "media-jobs": { maxBatchSize: 1, maxBatchTimeout: 0 } },
     bindings: {
       ...workerOptions.bindings,
       WORKERS_AI_ACCOUNT_ID: "1".repeat(32),
       WORKERS_AI_API_TOKEN: "local-test-token",
-      MEDIA_API_TOKEN: mediaToken,
     },
     async outboundService(request) {
       const url = new URL(request.url);
-      if (url.origin === "http://127.0.0.1:8793") {
-        assert.equal(url.pathname, "/prepare");
-        assert.equal(request.headers.get("authorization"), "Bearer " + mediaToken);
-        assert.deepEqual(new Uint8Array(await request.arrayBuffer()), Uint8Array.of(1, 2, 3));
-        return Response.json({ wav: "BAUG", clips: [{ start: 4, end: 8, data: "BwgJ" }] });
-      }
       assert.equal(url.origin, "https://api.cloudflare.com");
-      const body = await request.json();
-      if (url.pathname.endsWith("/@cf/openai/whisper-large-v3-turbo")) {
-        assert.deepEqual(body, { audio: "BAUG", vad_filter: true });
-        return Response.json({ success: true, result: { segments: [{ start: 1.25, end: 3.5, text: "会議の予定です。" }] } });
-      }
       assert.ok(url.pathname.endsWith("/@cf/google/embeddinggemma-2"));
-      const values = body.input ?? body.messages;
-      const data = values.map((value, index) => {
-        if (Array.isArray(value)) {
-          assert.deepEqual(value, [{ role: "user", content: [{
-            type: "video_url", video_url: { url: "data:video/mp4;base64,BwgJ" },
-          }] }]);
-        }
-        const embedding = Array(256).fill(0);
-        embedding[Array.isArray(value) || value.includes("赤い傘") ? 1 : 0] = 1;
-        return { index, embedding };
-      });
-      return Response.json({ success: true, result: { data } });
+      const { messages, input } = await request.json();
+      const position = messages
+        ? examples.findIndex((example) => example.input.type === messages[0]?.content[0].type)
+        : examples.findIndex((example) => input?.[0]?.endsWith(example.query));
+      assert.ok(position >= 0);
+      if (messages) {
+        assert.deepEqual(messages, [{ role: "user", content: [examples[position].input] }]);
+        indexed++;
+      }
+      const embedding = Array(256).fill(0);
+      embedding[position] = 1;
+      return Response.json({ success: true, result: { data: [{ index: 0, embedding }] } });
     },
   }));
   try {
     await migrate(worker);
-    const upload = await worker.dispatchFetch(base + "/api/files", {
-      method: "POST", headers: { ...auth, "content-type": "video/mp4" }, body: Uint8Array.of(1, 2, 3),
-    });
-    assert.equal(upload.status, 201);
-    const { id } = await upload.json();
-    let status;
-    for (let attempt = 0; attempt < 100; attempt += 1) {
-      const response = await worker.dispatchFetch(base + "/api/files/" + id + "/index", { headers: auth });
-      status = (await response.json()).semanticStatus;
-      if (status === "indexed") break;
-      assert.ok(["pending", "processing"].includes(status), status);
-      await delay(20);
-    }
-    assert.equal(status, "indexed");
-    for (const [query, matchType, startSeconds, endSeconds] of [
-      ["打ち合わせ", "speech", 1.25, 3.5],
-      ["赤い傘", "scene", 4, 8],
-    ]) {
+    const db = await worker.getD1Database("DB");
+    // 確定からキューが処理を完了するまで、同じ索引状態を照会する。
+    const waitForIndex = async (id) => {
+      let state;
+      for (let attempt = 0; attempt < 100; attempt++) {
+        const response = await worker.dispatchFetch(base + "/api/files/" + id + "/index", { headers: auth });
+        state = (await response.json()).semanticStatus;
+        if (state === "indexed") return;
+        assert.ok(["pending", "processing"].includes(state), state);
+        await delay(30);
+      }
+      assert.equal(state, "indexed");
+    };
+    for (const { name, mime, bytes, query } of examples) {
+      const upload = await worker.dispatchFetch(base + "/api/files", {
+        method: "POST", headers: { ...auth, "content-type": mime, "x-file-name": name }, body: bytes,
+      });
+      assert.equal(upload.status, 201);
+      const { id } = await upload.json();
+      await waitForIndex(id);
+      await db.prepare("UPDATE semantic_index SET state = 'skipped', content_version = 1 WHERE original_id = ?").bind(id).run();
+      const reindex = await worker.dispatchFetch(base + "/api/search/reindex", {
+        method: "POST", headers: { ...auth, "content-type": "application/json" }, body: "{}",
+      });
+      assert.equal(reindex.status, 200);
+      await waitForIndex(id);
       const response = await worker.dispatchFetch(base + "/mcp", {
         method: "POST", headers: { ...auth, "content-type": "application/json" },
         body: JSON.stringify({
@@ -1298,12 +1335,14 @@ test("動画の発言と映像を別々に検索し、該当区間と原本を�
       const { results } = (await response.json()).result.structuredContent;
       assert.equal(results.length, 1);
       const [match] = results;
-      assert.deepEqual([match.id, match.matchType, match.startSeconds, match.endSeconds],
-        [id, matchType, startSeconds, endSeconds]);
+      assert.equal(match.id, id);
+      assert.equal(match.matchType, undefined);
+      assert.equal(match.startSeconds, undefined);
       const original = await worker.dispatchFetch(match.downloadUrl);
       assert.equal(original.status, 200);
-      assert.deepEqual(new Uint8Array(await original.arrayBuffer()), Uint8Array.of(1, 2, 3));
+      assert.deepEqual(Buffer.from(await original.arrayBuffer()), bytes);
     }
+    assert.equal(indexed, 4);
   } finally {
     await worker.dispose();
   }

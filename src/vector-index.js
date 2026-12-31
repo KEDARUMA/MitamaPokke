@@ -52,16 +52,16 @@ async function uploadPendingVectors(env) {
     WHERE (original_id, position) IN (
       SELECT passage.original_id, passage.position FROM semantic_passages AS passage
       JOIN semantic_index AS state ON state.original_id = passage.original_id
-      WHERE passage.vector_synced = 0 AND state.state = 'indexed'
+      WHERE passage.vector_synced = 0 AND state.state = 'indexed' AND passage.start_seconds IS NULL
       ORDER BY passage.original_id, passage.position LIMIT ?
     )
-    RETURNING original_id, vector_id, embedding, modality, start_seconds
+    RETURNING original_id, vector_id, embedding, coalesce(media_kind, modality) AS namespace
   `).bind(SYNC_BATCH_SIZE).all();
   if (!results.length) return;
-  await env.VECTORIZE.upsert(results.map(({ original_id, vector_id, embedding, modality, start_seconds }) => ({
+  await env.VECTORIZE.upsert(results.map(({ original_id, vector_id, embedding, namespace }) => ({
     id: vector_id,
     values: JSON.parse(embedding),
-    namespace: start_seconds === null ? modality : modality === "text" ? "speech" : "scene",
+    namespace,
     metadata: { original_id },
   })));
   await env.DB.prepare(`
@@ -100,10 +100,9 @@ async function findVectorMatches(env, vector, namespace, threshold, limit) {
     for (const { id, score } of candidates) {
       const passage = passages.get(id);
       if (!passage || (best.get(passage.id)?.score ?? -Infinity) >= score) continue;
-      const { id: originalId, excerpt, startSeconds, endSeconds, document_location } = passage;
-      const timing = startSeconds === null ? {} : { startSeconds, endSeconds, matchType: namespace };
+      const { id: originalId, excerpt, document_location } = passage;
       const reference = document_location ? { location: JSON.parse(document_location) } : {};
-      best.set(originalId, { id: originalId, excerpt, score, ...timing, ...reference });
+      best.set(originalId, { id: originalId, excerpt, score, ...reference });
     }
     if (candidates.length < CANDIDATE_LIMIT || best.size >= limit) break;
 
@@ -122,12 +121,11 @@ async function findVectorMatches(env, vector, namespace, threshold, limit) {
 // 公開可能な最新版だけをD1から取得し、索引の反映待ちで残った候補を弾く。
 async function readVectorPassages(db, ids) {
   const { results } = await db.prepare(`
-    SELECT passage.vector_id, passage.original_id AS id, passage.excerpt,
-      passage.start_seconds AS startSeconds, passage.end_seconds AS endSeconds, passage.document_location
+    SELECT passage.vector_id, passage.original_id AS id, passage.excerpt, passage.document_location
     FROM semantic_passages AS passage
     JOIN semantic_index AS state ON state.original_id = passage.original_id
     WHERE passage.vector_id IS NOT NULL AND passage.vector_id IN (SELECT value FROM json_each(?))
-      AND state.state = 'indexed' AND ${searchableOriginal("passage.original_id")}
+      AND state.state = 'indexed' AND passage.start_seconds IS NULL AND ${searchableOriginal("passage.original_id")}
   `).bind(JSON.stringify(ids)).all();
   return new Map(results.map(({ vector_id, ...passage }) => [vector_id, passage]));
 }

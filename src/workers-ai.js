@@ -5,8 +5,6 @@ const MODEL = "@cf/google/embeddinggemma-2";
 const DIMENSIONS = 256;
 // 画像内の物と読める文字を検索用の日本語にする。
 const IMAGE_TEXT_MODEL = "@cf/google/gemma-4-26b-a4b-it";
-// Cloudflareの文字起こしモデルで発言の開始・終了時刻を取得する。
-const SPEECH_MODEL = "@cf/openai/whisper-large-v3-turbo";
 
 // デプロイ先のAIバインディング、または明示した推論先を使う。
 export function semanticEnabled(env) {
@@ -44,27 +42,15 @@ export async function indexImage(env, object, mimeType) {
   return { embedding, text };
 }
 
-// 音声を取り除いた動画の区間を、画面の動きごとベクトル化する。
-export function embedVideoClips(env, clips) {
-  const messages = clips.map((clip) => [{
-    role: "user",
-    content: [{ type: "video_url", video_url: { url: "data:video/mp4;base64," + clip.data } }],
-  }]);
-  return runEmbedding(env, { messages }, clips.length);
+// 音声と動画の原本を検索文と同じモデルへ入力する。
+export async function embedOriginalMedia(env, kind, data) {
+  const media = kind === "audio" ? { type: "input_audio", input_audio: { data, format: "wav" } }
+    : { type: "video_url", video_url: { url: "data:video/mp4;base64," + data } };
+  const [embedding] = await runEmbedding(env, { messages: [{ role: "user", content: [media] }] }, 1);
+  return embedding;
 }
 
-// 単一音声チャンネルのWAVから時刻付きの発言を取り出す。
-export async function transcribeSpeech(env, wav) {
-  const result = await runModel(env, SPEECH_MODEL, { audio: wav, vad_filter: true });
-  if (!Array.isArray(result?.segments)) {
-    throw new RequestError(502, "文字起こしの時刻を取得できませんでした。");
-  }
-  return result.segments.filter(({ start, end, text }) =>
-    Number.isFinite(start) && Number.isFinite(end) && start >= 0 && end > start && typeof text === "string" && text.trim()
-  ).map(({ start, end, text }) => ({ start, end, text: text.trim() }));
-}
-
-// テキストと画像で共通の応答検証と正規化を行う。
+// 入力形式を問わず、共通の応答検証と正規化を行う。
 async function runEmbedding(env, payload, count) {
   const { data } = await runModel(env, MODEL, { ...payload, dimensions: DIMENSIONS }) ?? {};
   if (!Array.isArray(data) || data.length !== count) {

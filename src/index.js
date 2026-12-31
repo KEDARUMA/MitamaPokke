@@ -6,7 +6,7 @@ import { checkAccessRequest, usesCloudflareAccess } from "./access-auth.js";
 import { checkOwnerLoginRequest, usesOwnerLogin } from "./owner-login.js";
 import { webOAuthIcons } from "./web-oauth-icons.js";
 import { findIndexedText, validateSearchQuery } from "./text-index.js";
-import { findSemanticOriginals } from "./semantic-index.js";
+import { consumeMediaIndexQueue, findSemanticOriginals } from "./semantic-index.js";
 import { reindexExisting, scheduleSearchIndex, searchStatuses } from "./search-index.js";
 import { semanticEnabled } from "./workers-ai.js";
 import { consumeImportQueue, handleNoteImport, recoverBackgroundImports } from "./note-import.js";
@@ -399,13 +399,12 @@ async function resolveSearchLinks(env, url, matches) {
     if (!unique.has(match.id)) unique.set(match.id, match);
   }
   const results = await Promise.all([...unique.values()].slice(0, SEARCH_RESULT_LIMIT).map(async ({
-    id, excerpt, startSeconds, endSeconds, matchType, location,
+    id, excerpt, location,
   }) => {
     const object = await env.ORIGINALS.head(id);
-    const timing = matchType ? { startSeconds, endSeconds, matchType } : {};
     const reference = location ? { location } : {};
     return object ? {
-      ...await describeOriginal(env, url, object), excerpt, ...timing, ...reference, ...await noteContext(env, url, object, false),
+      ...await describeOriginal(env, url, object), excerpt, ...reference, ...await noteContext(env, url, object, false),
     } : null;
   }));
   return results.filter(Boolean);
@@ -555,7 +554,12 @@ export default {
   },
 
   async queue(batch, env) {
-    await consumeImportQueue(batch, env);
+    const imports = [];
+    for (const message of batch.messages) {
+      if (message.body?.kind === "media-index") await consumeMediaIndexQueue(env, message);
+      else imports.push(message);
+    }
+    if (imports.length) await consumeImportQueue({ messages: imports }, env);
   },
 
   async fetch(request, env, context) {

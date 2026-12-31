@@ -1,8 +1,9 @@
 import { documentKind, extractDocument } from "./document-index.js";
+import { DOCUMENT_ID } from "./document-link.js";
 import { readImportedSections } from "./imported-notes.js";
 import { searchableOriginal } from "./library-store.js";
 import { RequestError } from "./originals.js";
-import { embedTimedMedia, timedMediaEnabled } from "./media-index.js";
+import { DIRECT_MEDIA_INDEX_VERSION, directMediaFormat, indexOriginalMedia } from "./media-index.js";
 import { extractText } from "./text-index.js";
 import { findVectorOriginals, vectorSearchEnabled } from "./vector-index.js";
 import { embedText, indexImage, semanticEnabled } from "./workers-ai.js";
@@ -18,7 +19,7 @@ const RESULT_LIMIT = 10;
 // 画像の説明文などを含む索引を、以前のベクトルだけの索引と区別する。
 export const SEARCH_CONTENT_VERSION = 1;
 // 日本語の架空サンプルで関連資料と無関係な資料を比べて決めた初期値。
-const MIN_SIMILARITY = { text: 0.68, image: 0.64, speech: 0.72, scene: 0.66 };
+const MIN_SIMILARITY = { text: 0.68, image: 0.64, audio: 0.64, video: 0.64 };
 // 直接推論に渡す画像形式。MIME不明の場合は拡張子を使う。
 const IMAGE_MIME_TYPES = new Map([
   ["png", "image/png"], ["jpg", "image/jpeg"], ["jpeg", "image/jpeg"], ["webp", "image/webp"],
@@ -40,6 +41,9 @@ export async function semanticIndexStatus(env, id) {
 export async function scheduleSemanticIndex(env, context, object) {
   if (!semanticEnabled(env)) return "disabled";
   const id = object.key;
+  const media = directMediaFormat(object.customMetadata);
+  const version = media ? DIRECT_MEDIA_INDEX_VERSION : SEARCH_CONTENT_VERSION;
+  const now = Date.now();
   try {
     await env.DB.prepare(`
       INSERT INTO semantic_index (original_id, state, updated_at, content_version) VALUES (?, 'pending', ?, ?)
@@ -48,20 +52,44 @@ export async function scheduleSemanticIndex(env, context, object) {
         content_version = excluded.content_version, run_token = NULL, error = NULL
       WHERE semantic_index.state = 'failed' OR (semantic_index.state = 'skipped' AND ? = 1)
         OR semantic_index.content_version < excluded.content_version
-    `).bind(id, Date.now(), SEARCH_CONTENT_VERSION, Number(Boolean(
-      imageMimeType(object) || timedMediaEnabled(env, object) || documentKind(env, object)
+        OR (semantic_index.state = 'processing' AND semantic_index.updated_at <= ?)
+    `).bind(id, now, version, Number(Boolean(
+      imageMimeType(object) || documentKind(env, object)
         || object.customMetadata?.searchTextKey || object.customMetadata?.noteFormat,
-    ))).run();
+    )), now - JOB_LEASE_MS).run();
   } catch {
     return "unavailable";
   }
   const state = await semanticIndexStatus(env, id);
+  if (media && env.IMPORT_QUEUE && state === "pending") {
+    try {
+      await env.IMPORT_QUEUE.send({ kind: "media-index", id });
+    } catch {
+      await env.DB.prepare(`
+        UPDATE semantic_index SET state = 'failed', error = ?, updated_at = ?
+        WHERE original_id = ? AND state = 'pending'
+      `).bind("音声・動画の索引処理を予約できませんでした。", Date.now(), id).run();
+      return semanticIndexStatus(env, id);
+    }
+    return state;
+  }
   if (state === "pending" || state === "processing") {
+    if (media && env.IMPORT_QUEUE) return state;
     context.waitUntil(indexSemanticOriginal(env, id).catch(() => {
       console.error("意味索引の処理状態を保存できませんでした。");
     }));
   }
   return state;
+}
+
+// 既存のキューで原本の索引化を実行し、一時的な失敗を再試行する。
+export async function consumeMediaIndexQueue(env, message) {
+  const { id } = message.body;
+  if (!semanticEnabled(env) || typeof id !== "string" || !DOCUMENT_ID.test(id)) return;
+  await indexSemanticOriginal(env, id);
+  const state = await semanticIndexStatus(env, id);
+  if (state === "processing") message.retry({ delaySeconds: 60 });
+  if (state === "failed" && message.attempts < 4) message.retry({ delaySeconds: 60 });
 }
 
 // 原本単位で排他し、成功したバッチの進み具合をD1に記録する。
@@ -92,11 +120,12 @@ async function indexSemanticOriginal(env, id) {
       await finishJob(db, id, token, "indexed");
       return;
     }
-    if (timedMediaEnabled(env, object)) {
+    const media = directMediaFormat(object.customMetadata);
+    if (media) {
       if (job.next_position === 0) {
-        const matches = await embedTimedMedia(env, object);
-        if (matches.length && !await storeBatch(db, id, token, 0, matches)) return;
-        await finishJob(db, id, token, matches.length ? "indexed" : "skipped");
+        const match = await indexOriginalMedia(env, object, media);
+        if (match && !await storeBatch(db, id, token, 0, [match])) return;
+        await finishJob(db, id, token, match ? "indexed" : "skipped");
       } else {
         await object.body.cancel();
         await finishJob(db, id, token, "indexed");
@@ -133,20 +162,19 @@ async function indexSemanticOriginal(env, id) {
 async function storeBatch(db, id, token, offset, passages) {
   const insert = db.prepare(`
     INSERT INTO semantic_passages (
-      original_id, position, excerpt, embedding, modality, start_seconds, end_seconds, document_location, search_text
+      original_id, position, excerpt, embedding, modality, document_location, search_text, media_kind
     )
-    SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
+    SELECT ?, ?, ?, ?, ?, ?, ?, ?
     WHERE EXISTS (SELECT 1 FROM semantic_index WHERE original_id = ? AND run_token = ?)
     ON CONFLICT (original_id, position) DO UPDATE SET
       excerpt = excluded.excerpt, embedding = excluded.embedding, modality = excluded.modality,
-      start_seconds = excluded.start_seconds, end_seconds = excluded.end_seconds,
-      document_location = excluded.document_location, search_text = excluded.search_text,
+      start_seconds = NULL, end_seconds = NULL,
+      document_location = excluded.document_location, search_text = excluded.search_text, media_kind = excluded.media_kind,
       vector_id = NULL, vector_synced = 0
   `);
-  const statements = passages.map(({ text, embedding, modality, start = null, end = null, location }, index) => insert.bind(
+  const statements = passages.map(({ text, embedding, modality, location, mediaKind = null }, index) => insert.bind(
     id, offset + index, location ? text : Array.from(text).slice(0, 240).join(""), JSON.stringify(embedding),
-    modality, start, end, location ? JSON.stringify(location) : null,
-    modality === "image" && start !== null ? null : text, id, token,
+    modality, location ? JSON.stringify(location) : null, mediaKind ? null : text, mediaKind, id, token,
   ));
   statements.push(db.prepare(`
     UPDATE semantic_index SET next_position = ?, updated_at = ?
@@ -210,24 +238,22 @@ export async function findSemanticOriginals(env, query) {
   let lastId = "";
   let lastPosition = -1;
   const page = env.DB.prepare(`
-    SELECT passage.original_id AS id, passage.position, passage.excerpt, passage.embedding, passage.modality,
-      passage.start_seconds AS startSeconds, passage.end_seconds AS endSeconds, passage.document_location
+    SELECT passage.original_id AS id, passage.position, passage.excerpt, passage.embedding,
+      coalesce(passage.media_kind, passage.modality) AS kind, passage.document_location
     FROM semantic_passages AS passage
     JOIN semantic_index AS state ON state.original_id = passage.original_id
-    WHERE state.state = 'indexed' AND ${searchableOriginal("passage.original_id")}
+    WHERE state.state = 'indexed' AND passage.start_seconds IS NULL AND ${searchableOriginal("passage.original_id")}
       AND (passage.original_id, passage.position) > (?, ?)
     ORDER BY passage.original_id, passage.position
     LIMIT ?
   `);
   while (true) {
     const { results } = await page.bind(lastId, lastPosition, PAGE_SIZE).all();
-    for (const { id, position, excerpt, embedding, modality, startSeconds, endSeconds, document_location } of results) {
+    for (const { id, position, excerpt, embedding, kind, document_location } of results) {
       const score = cosine(searchVector, JSON.parse(embedding));
-      const matchType = startSeconds === null ? null : modality === "text" ? "speech" : "scene";
-      if (score >= MIN_SIMILARITY[matchType ?? modality] && (!best.has(id) || score > best.get(id).score)) {
-        const timing = matchType ? { startSeconds, endSeconds, matchType } : {};
+      if (score >= MIN_SIMILARITY[kind] && (!best.has(id) || score > best.get(id).score)) {
         const reference = document_location ? { location: JSON.parse(document_location) } : {};
-        best.set(id, { id, excerpt, score, ...timing, ...reference });
+        best.set(id, { id, excerpt, score, ...reference });
       }
       lastId = id;
       lastPosition = position;
