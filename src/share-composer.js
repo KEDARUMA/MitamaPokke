@@ -1,4 +1,5 @@
 import { authenticationPage } from "./auth-page.js";
+import { translate } from "./web/messages.js";
 import { composeSharedNoteBody, documentView, NOTE_MIME_TYPES } from "./document-view.js";
 import { parseNoteLabels } from "./note-labels.js";
 import { describeOriginal, originalId, readBounded, RequestError } from "./originals.js";
@@ -37,11 +38,11 @@ export async function expireShareDrafts(env, scheduledTime) {
 }
 
 // ログインが必要なときだけ案内を表示し、共有先を同じタブに保つ。
-export function shareComposerPage(ownerLogin) {
+export function shareComposerPage(ownerLogin, locale = "en") {
   const response = authenticationPage("共有メモ", `
-    <p role="status">${ownerLogin ? "共有メモを開くにはログインしてください。" : "ミタマポッケにログインしてから共有メニューを開き直してください。"}</p>
-    ${ownerLogin ? '<p class="auth-account-hint"><a id="share-note-login" href="/login?share=1">ログイン</a></p>' : ""}
-  `, { script: ownerLogin ? `
+    <p role="status">${translate(locale, ownerLogin ? "共有メモを開くにはログインしてください。" : "ミタマポッケにログインしてから共有メニューを開き直してください。")}</p>
+    ${ownerLogin ? `<p class="auth-account-hint"><a id="share-note-login" href="/login?share=1">${translate(locale, "ログイン")}</a></p>` : ""}
+  `, { locale, script: ownerLogin ? `
     const ticket = location.hash.slice(1);
     if (/^[a-f0-9]{32}$/.test(ticket)) {
       try {

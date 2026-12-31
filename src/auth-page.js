@@ -1,8 +1,10 @@
+import { translate } from "./web/messages.js";
+
 // 本体と同じヘッダー、パネル、フォームのスタイルで認証画面を返す。
-export function authenticationPage(title, content, { error = "", status = 200, script = "" } = {}) {
+export function authenticationPage(title, content, { error = "", status = 200, script = "", locale = "en" } = {}) {
   const nonce = crypto.randomUUID();
   return new Response(`<!doctype html>
-<html lang="ja"><head><meta charset="utf-8">
+<html lang="${locale}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>MITAMA POKKE</title><link rel="stylesheet" href="/ui.css"></head>
 <body class="auth-page">
@@ -14,8 +16,8 @@ export function authenticationPage(title, content, { error = "", status = 200, s
     </span>
   </div></header>
   <main><section class="panel login-panel" aria-labelledby="auth-title">
-    <div class="panel-heading"><h1 id="auth-title">${title}</h1></div>
-    ${error ? `<p class="auth-error" role="alert">${error}</p>` : ""}
+    <div class="panel-heading"><h1 id="auth-title">${translate(locale, title)}</h1></div>
+    ${error ? `<p class="auth-error" role="alert">${translate(locale, error)}</p>` : ""}
     ${content}
   </section></main>
   ${script ? `<script nonce="${nonce}">${script}</script>` : ""}

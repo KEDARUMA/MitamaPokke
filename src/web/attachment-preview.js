@@ -1,3 +1,4 @@
+import { t } from "./messages.js";
 import { attachmentDocumentFormat, attachmentMedia } from "../attachment-types.js";
 import { createAttachmentDocument } from "./attachment-document.js";
 import { setupAttachmentPlayback } from "./attachment-playback.js";
@@ -152,7 +153,7 @@ export function setupAttachmentPreview({ request, localOriginalUrl, placeholder 
     // 保存前の文書も、表示用に整形する前のファイルをダウンロードできるようにする。
     if (!download.hidden) {
       download.download = name;
-      download.title = "原本をダウンロード";
+      download.title = t("原本をダウンロード");
       if (saved) {
         download.href = localOriginalUrl(file.downloadUrl);
         download.onclick = async (event) => {
@@ -162,7 +163,7 @@ export function setupAttachmentPreview({ request, localOriginalUrl, placeholder 
             const original = await originalLink(file, signal);
             if (!signal.aborted) location.assign(localOriginalUrl(original.downloadUrl));
           } catch {
-            if (!signal.aborted) download.title = "原本を取得できませんでした";
+            if (!signal.aborted) download.title = t("原本を取得できませんでした");
           }
         };
       } else {

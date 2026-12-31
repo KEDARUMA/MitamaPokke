@@ -1,3 +1,4 @@
+import { t } from "./messages.js";
 import { Editor, Extension } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
 import { Image } from "@tiptap/extension-image";
@@ -196,7 +197,7 @@ export function setupRichNoteEditor({ host, onChange, resolveImage }) {
         TaskList, TaskItem.configure({ nested: true }), TableKit, attachmentImages(resolveImage), noteIndent,
       ],
       editorProps: {
-        attributes: { "aria-label": "メモ本文", spellcheck: "true" },
+        attributes: { "aria-label": t("メモ本文"), spellcheck: "true" },
         transformPastedHTML: value => projectRichNote(value, "html").html,
       },
       onSelectionUpdate({ editor: current }) { updateHeading(current); },
@@ -218,7 +219,7 @@ export function setupRichNoteEditor({ host, onChange, resolveImage }) {
           keymap.of([{ ...indentWithTab, preventDefault: true }]),
           format === "markdown" ? markdown() : html(),
           EditorView.lineWrapping,
-          EditorView.contentAttributes.of({ "aria-label": "ソースコード" }),
+          EditorView.contentAttributes.of({ "aria-label": t("ソースコード") }),
           readOnly.of([]),
           EditorView.updateListener.of(update => {
             if (update.docChanged && !syncing) publish(update.state.doc.toString());
@@ -316,7 +317,7 @@ export function setupRichNoteEditor({ host, onChange, resolveImage }) {
     const href = safeNoteLink(value);
     if (value.trim() && !href) {
       linkInput.setAttribute("aria-invalid", "true");
-      linkError.textContent = "リンク先を確認してください。";
+      linkError.textContent = t("リンク先を確認してください。");
       linkInput.focus();
       return;
     }

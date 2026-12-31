@@ -7,6 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs, stripVTControlCharacters, styleText } from "node:util";
 import { webOAuthProviders } from "../src/web-oauth-providers.js";
+import { languages } from "../src/locale.js";
 import { checkIphoneSigning, setupIphoneSharing, verifyIphoneShareOrigin } from "./setup-iphone-sharing.mjs";
 
 // セットアップ用の設定とシークレットは既存のWrangler設定から独立させる。
@@ -38,7 +39,7 @@ delete childEnv.CLOUDFLARE_CLIENT_ID;
 delete childEnv.CLOUDFLARE_API_BASE_URL;
 delete childEnv.WRANGLER_API_ENVIRONMENT;
 
-// セットアップ自身が表示する文言を利用者の選択に合わせる。
+// セットアップ自身が表示する文言を起動コマンドの言語に合わせる。
 function message(japanese, english) {
   return language === "en" ? english : japanese;
 }
@@ -102,7 +103,7 @@ function stop(exitCode) {
   stopping = exitCode;
   const japanese = "セットアップを中断しました。同じコマンドで再開できます。";
   const english = "Setup canceled. Run the same command to resume.";
-  console.error("\n🛑 " + (language ? message(japanese, english) : japanese + "\n" + english));
+  console.error("\n🛑 " + message(japanese, english));
   const child = runningChild;
   if (!child) process.exit(exitCode);
   child.kill("SIGTERM");
@@ -254,18 +255,6 @@ async function authorizeCloudflare() {
   }
 }
 
-// Cloudflareに接続する前に、日本語か英語を選べるようにする。
-async function selectLanguage() {
-  section("🗣️", "セットアップの言語 / Setup language", "Setup language");
-  console.log("1. 日本語\n2. English");
-  for (;;) {
-    const choice = (await ask("言語を選択 / Choose a language (1 or 2)")).trim();
-    if (choice === "1") return "ja";
-    if (choice === "2") return "en";
-    console.log("1 または 2 を入力してください。 / Enter 1 or 2.");
-  }
-}
-
 // JSON応答は内部で処理し、APIトークンやコマンド引数を出力しない。
 function cfCommand(args) {
   const result = spawnSync(process.execPath, [cf, ...args, "--profile", state.profile], {
@@ -333,7 +322,7 @@ async function selectAccount() {
   const identity = cfCommand(["auth", "whoami", "--json"]);
   if (!identity?.authenticated || identity.tokenValid === false || !identity.email || !Array.isArray(identity.accounts)) {
     throw new Error(message(
-      "Cloudflareのログインを確認できません。npm run setup:cloudflare -- --reauthenticate で再認証してください。",
+      "Cloudflareのログインを確認できません。npm run setup:cloudflare-ja -- --reauthenticate で再認証してください。",
       "Could not verify your Cloudflare login. Run npm run setup:cloudflare -- --reauthenticate to sign in again.",
     ));
   }
@@ -843,7 +832,7 @@ async function showSetup(status, configureMcp) {
   if (needsSetup) {
     if (!code && status.reset_pending) {
       console.log(message(
-        "リセット済みです。再発行したコードを使うか、npm run setup:cloudflare -- --reset-setup を再実行してください。",
+        "リセット済みです。再発行したコードを使うか、npm run setup:cloudflare-ja -- --reset-setup を再実行してください。",
         "Setup was reset. Use the new code or run npm run setup:cloudflare -- --reset-setup again.",
       ));
     } else {
@@ -863,7 +852,7 @@ async function showSetup(status, configureMcp) {
   } catch (error) {
     if (!(error instanceof PropagationPending)) throw error;
     throw new PropagationPending(message(
-      "ブラウザーで初期設定を終えてから、npm run setup:cloudflare を実行すると、選んだ認証方式をMCPに反映します。",
+      "ブラウザーで初期設定を終えてから、npm run setup:cloudflare-ja を実行すると、選んだ認証方式をMCPに反映します。",
       "Finish setup in the browser, then run npm run setup:cloudflare to apply your selected sign-in method to MCP.",
     ));
   }
@@ -873,7 +862,8 @@ async function showSetup(status, configureMcp) {
 
 const lock = join(directory, "running.lock");
 const name = "mitamapokke-" + randomBytes(4).toString("hex");
-let language;
+// 引数の検証に失敗したときも、起動コマンドの言語で案内する。
+const language = process.argv.slice(2).includes("--japanese") ? "ja" : "en";
 let options;
 let state;
 let runningChild;
@@ -882,21 +872,29 @@ let locked = false;
 try {
   process.on("SIGINT", () => stop(130));
   process.on("SIGTERM", () => stop(143));
-  language = await selectLanguage();
   ({ values: options } = parseArgs({ options: {
+    japanese: { type: "boolean" },
     "redirect-uri": { type: "string", multiple: true },
     "reauthenticate": { type: "boolean" },
     "reset-setup": { type: "boolean" },
     "iphone-share": { type: "boolean" },
+    "shortcut-language": { type: "string" },
   } }));
-  if (options["iphone-share"]) checkIphoneSigning();
+  const shortcutLocale = options["shortcut-language"] ?? "en";
+  if (!Object.hasOwn(languages, shortcutLocale) || (options["shortcut-language"] && !options["iphone-share"])) {
+    throw new Error(message(
+      "--shortcut-language には --iphone-share と、en、ja、zh-Hans、hi、es のいずれかを指定してください。",
+      "Use --shortcut-language with --iphone-share and one of en, ja, zh-Hans, hi, or es.",
+    ));
+  }
+  if (options["iphone-share"]) checkIphoneSigning(language);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   writeFileSync(lock, String(process.pid), { flag: "wx", mode: 0o600 });
   locked = true;
   process.once("exit", () => unlinkSync(lock));
   state = existsSync(stateFile) ? JSON.parse(readFileSync(stateFile, "utf8")) : { name, profile: name };
   if (options["reset-setup"] && !state.host) throw new Error(message(
-    "先に npm run setup:cloudflare を完了してください。",
+    "先に npm run setup:cloudflare-ja を完了してください。",
     "Complete npm run setup:cloudflare first.",
   ));
   if (options["redirect-uri"]) {
@@ -920,7 +918,7 @@ try {
   }
   saveState();
   childEnv.CLOUDFLARE_ACCOUNT_ID = await selectAccount();
-  if (options["iphone-share"] && state.host) verifyIphoneShareOrigin(state, cfCommand);
+  if (options["iphone-share"] && state.host) verifyIphoneShareOrigin(state, cfCommand, language);
   await checkRequirements();
   const identityProviders = items(cfCommand(["zero-trust", "identity-providers", "list"]), "identityProviders");
   const cloudflareProvider = cloudflareIdentityProvider(identityProviders);
@@ -951,7 +949,7 @@ try {
   await showSetup(setupStatus, configureMcp);
   if (options["iphone-share"]) {
     const { IPHONE_SHARE_INGEST_TOKEN: ingestToken } = JSON.parse(readFileSync(secretsFile, "utf8"));
-    const shortcut = setupIphoneSharing({ directory, state, ingestToken, cfCommand, items, body });
+    const shortcut = setupIphoneSharing({ directory, state, ingestToken, cfCommand, items, body, locale: shortcutLocale, language });
     section("📲", "iPhone共有の準備完了", "iPhone sharing is ready");
     console.log(shortcut);
     console.log(message("このファイルを自分のiPhoneにAirDropして開きます。", "AirDrop this file to your iPhone and open it."));
@@ -970,7 +968,7 @@ try {
     section("🛑", "セットアップの停止", "Setup stopped", process.stderr);
     console.error(error.message);
     console.error(message(
-      "確認後に npm run setup:cloudflare を再実行してください。",
+      "確認後に npm run setup:cloudflare-ja を再実行してください。",
       "Resolve the issue, then run npm run setup:cloudflare again.",
     ));
   }

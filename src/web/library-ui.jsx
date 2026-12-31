@@ -1,3 +1,4 @@
+import { t } from "./messages.js";
 import { Button, Card, Chip } from "@heroui/react";
 import { useRef, useState } from "react";
 import { flushSync } from "react-dom";
@@ -35,7 +36,7 @@ function LibraryCard({ item, formatLocation, imageUrl, videoUrl, onOpen, onMenu 
           </div>
         )}
         <button type="button" className="card-more icon-button" ref={menuButton}
-          aria-label="メニュー" title="メニュー" aria-controls="document-menu" aria-expanded="false"
+          aria-label={t("メニュー")} title={t("メニュー")} aria-controls="document-menu" aria-expanded="false"
           onClick={(event) => onMenu(item, menuButton.current, event.detail === 0)}>
           <svg className="ui-icon" aria-hidden="true" focusable="false"><use href="#icon-more" /></svg>
         </button>
@@ -96,7 +97,7 @@ function LabelTree({ nodes, selected, onOpen }) {
           <div className="label-nav-row" data-folder={folder} style={{ "--label-depth": depth }}>
             {folder && (
               <Button type="button" variant="ghost" className="label-folder-toggle" aria-expanded={open}
-                aria-label={path + (open ? "を折りたたむ" : "を展開")} onPress={() => toggle(path)}>
+                aria-label={t(open ? "{name}を折りたたむ" : "{name}を展開", { name: path })} onPress={() => toggle(path)}>
                 <span aria-hidden="true">{open ? "▼" : "▶"}</span>
               </Button>
             )}
@@ -133,22 +134,22 @@ export function renderImportHistory(container, jobs, sources, zipSources, progre
           const source = new FormData(event.currentTarget).get("source");
           if (source) onRun(job, source);
         }}>
-          <select name="source" defaultValue="" required aria-label={job.fileName + " の取り込み元"} disabled={busy}>
-            <option value="">取り込み元を選ぶ</option>
+          <select name="source" defaultValue="" required aria-label={t("{name} の取り込み元", { name: job.fileName })} disabled={busy}>
+            <option value="">{t("取り込み元を選ぶ")}</option>
             {(job.candidates.length ? job.candidates : zipSources).map((source) => (
               <option key={source} value={source}>{sources[source]}</option>
             ))}
           </select>
-          <Button type="submit" variant="ghost" className="icon-label" aria-label={job.fileName + " を選んだ形式で取り込む"} isDisabled={busy}>
+          <Button type="submit" variant="ghost" className="icon-label" aria-label={t("{name} を選んだ形式で取り込む", { name: job.fileName })} isDisabled={busy}>
             <svg className="ui-icon" aria-hidden="true" focusable="false"><use href="#icon-import" /></svg>
-            選んで取り込む
+            {t("選んで取り込む")}
           </Button>
         </form>
       ) : job.state !== "complete" && !(job.state === "uploading" && job.error) && (
-        <Button variant="ghost" className="icon-label" aria-label={job.fileName + " の取り込みを再開"}
+        <Button variant="ghost" className="icon-label" aria-label={t("{name} の取り込みを再開", { name: job.fileName })}
           isDisabled={busy} onPress={() => onRun(job)}>
           <svg className="ui-icon" aria-hidden="true" focusable="false"><use href="#icon-play" /></svg>
-          取り込みを再開
+          {t("取り込みを再開")}
         </Button>
       )}
     </li>

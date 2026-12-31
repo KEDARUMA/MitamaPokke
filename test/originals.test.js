@@ -310,12 +310,15 @@ test("初期設定でWebログイン方法を選べ、外部OAuthとリセット
   const setup = { ...identity, cookie: cookie(unlocked, setupCookie) };
   const choice = await call("/setup", { headers: setup });
   const choices = await choice.text();
-  assert.match(choices, /Cloudflareアカウントでログイン（OAuth）/);
-  assert.match(choices, /IDとパスワードを登録/);
+  assert.match(choices, /<html lang="en">/);
+  assert.match(choices, /Sign in with a Cloudflare account \(OAuth\)/);
+  assert.match(choices, /Register an ID and password/);
   for (const name of ["Google", "Google Workspace", "GitHub", "Microsoft Entra ID", "Facebook", "LinkedIn", "Okta", "OneLogin"]) {
-    assert.ok(choices.includes(name + "でログイン"), name);
+    assert.ok(choices.includes("Sign in with " + name), name);
   }
-  assert.doesNotMatch(choices, /Appleでログイン|Yandexでログイン/);
+  assert.doesNotMatch(choices, /Sign in with (?:Apple|Yandex)/);
+  const japanese = await call("/setup", { headers: { ...setup, cookie: setup.cookie + "; mitamapokke-locale=ja" } });
+  assert.match(await japanese.text(), /<html lang="ja">[\s\S]*Cloudflareアカウントでログイン（OAuth）/);
   assert.match(choices, /href="\/ui.css"/);
   assert.match(choices, /class="panel login-panel"/);
   assert.equal((await call("/ui.css")).status, 200);
@@ -403,7 +406,7 @@ test("初期設定でWebログイン方法を選べ、外部OAuthとリセット
   assert.equal(await db.prepare("SELECT email FROM instance_owner").first("email"), email);
   assert.equal(await db.prepare("SELECT oauth_subject FROM instance_owner").first("oauth_subject"), "linked-user");
   assert.equal((await call("/")).headers.get("location"), "/login");
-  assert.match(await (await call("/login")).text(), /Googleでログイン/);
+  assert.match(await (await call("/login")).text(), /Sign in with Google/);
   assert.equal((await call("/auth/cloudflare", { headers: identity })).status, 403);
   assert.equal((await call("/auth/google", { headers: otherIdentity })).status, 403);
   assert.equal((await call("/auth/google", { headers: linkedIdentity })).headers.get("location"), "/login");

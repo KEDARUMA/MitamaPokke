@@ -523,6 +523,7 @@ button[aria-controls="document-menu"][aria-expanded="true"] { background: var(--
   padding: .55rem .75rem; color: var(--ink); text-align: start;
 }
 .settings-menu-item > span { flex: 1; }
+#workspace-language { max-width: 52%; min-width: 0; }
 .settings-menu-item > .ui-icon:last-child { rotate: -90deg; }
 .settings-index { border: 1px solid var(--line); border-radius: .5rem; }
 .settings-index > summary { cursor: pointer; list-style: none; }

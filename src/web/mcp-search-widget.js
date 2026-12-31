@@ -9,6 +9,8 @@ import { LibraryCardBody, matchLocation } from "./library-card.jsx";
 import { observeLibraryBoard } from "./library-board.js";
 import { renderPdfThumbnail } from "./pdf-thumbnail.js";
 import { renderVideoThumbnail } from "./video-thumbnail.js";
+import { languages, supportedLocale } from "../locale.js";
+import { t } from "./messages.js";
 
 // リンク先とメディアの取得先を、ウィジェットを配信したオリジンに限定する。
 const origin = new URL(import.meta.url).origin;
@@ -34,6 +36,38 @@ const cardRoots = [];
 let hostSupportsLinks = false;
 let initialized = false;
 let requestId = 0;
+let lastResult;
+
+// 初回は英語で表示し、ホストがストレージを許す環境では選択を復元する。
+const widgetLocaleKey = "mitamapokke-widget-locale";
+const languageSelect = document.getElementById("widget-language") ?? document.createElement("select");
+let initialLocale = "en";
+try { initialLocale = supportedLocale(localStorage.getItem(widgetLocaleKey)) ?? "en"; } catch {}
+languageSelect.id = "widget-language";
+if (!languageSelect.isConnected) widgetElement.prepend(languageSelect);
+for (const [locale, label] of Object.entries(languages)) {
+  const option = new Option(label, locale);
+  option.lang = locale;
+  languageSelect.add(option);
+}
+languageSelect.value = initialLocale;
+languageSelect.hidden = false;
+languageSelect.addEventListener("change", () => {
+  const locale = supportedLocale(languageSelect.value) ?? "en";
+  try { localStorage.setItem(widgetLocaleKey, locale); } catch {}
+  updateLanguage(locale);
+  if (lastResult) flushSync(() => render(lastResult));
+  reportSize();
+});
+updateLanguage(initialLocale);
+
+// 結果の共通カードと、見出しとして読み上げる名前を揃える。
+function updateLanguage(locale) {
+  document.documentElement.lang = locale;
+  document.title = t("MitamaPokkeの検索結果");
+  resultsElement.setAttribute("aria-label", t("検索結果"));
+  languageSelect.setAttribute("aria-label", t("表示言語"));
+}
 
 // MCP Appsのホストにリクエストと通知を送る。
 function send(method, params, id) {
@@ -93,7 +127,7 @@ function fileIcon(name, kind) {
 
 // 表紙と添付のプレビューを共用し、描画できるまでは形式別アイコンを表示する。
 function filePreview(file, signal) {
-  const name = file.fileName || "添付ファイル";
+  const name = file.fileName || t("添付ファイル");
   const preview = document.createElement("span");
   preview.className = "preview";
   preview.append(fileIcon(name, file.kind));
@@ -121,7 +155,7 @@ function filePreview(file, signal) {
         observer.disconnect();
         void renderPdfThumbnail(canvas, async () => {
           const response = await fetch(url, { signal, credentials: "omit" });
-          if (!response.ok) throw new Error("PDFを取得できませんでした。");
+          if (!response.ok) throw new Error(t("PDFを取得できませんでした。"));
           return response.arrayBuffer();
         }, 176, signal, new URL("/files/mcp-preview/pdf?asset=", origin).href).then(display, () => {});
       });
@@ -134,7 +168,7 @@ function filePreview(file, signal) {
 
 // 添付のリンクはカード本体と分け、対応するファイル画面を開く。
 function attachmentCard(file, signal) {
-  const name = file.fileName || "添付ファイル";
+  const name = file.fileName || t("添付ファイル");
   const link = resultLink(file.href);
   link.className = "attachment";
   link.title = name;
@@ -157,17 +191,19 @@ function render({ searchResults: matches, searches, semanticUnavailable, buildVe
   if (!Array.isArray(matches)) return;
   releaseCards();
   thumbnails = new AbortController();
-  const modes = { text: "部分一致", semantic: "意味検索", hybrid: "部分一致と意味検索" };
-  const conditions = searches?.map(({ query, mode }) => `「${query}」 ${modes[mode]}`).join("、");
+  const modes = { text: t("部分一致"), semantic: t("意味検索"), hybrid: t("部分一致と意味検索") };
+  const listFormat = new Intl.ListFormat(document.documentElement.lang);
+  const numberFormat = new Intl.NumberFormat(document.documentElement.lang);
+  const conditions = searches && listFormat.format(searches.map(({ query, mode }) => t("「{query}」 {mode}", { query, mode: modes[mode] ?? "" })));
   searchInfoElement.textContent = conditions
-    ? conditions + " · " + matches.length + "件"
-      + (semanticUnavailable ? "。意味検索を利用できなかった検索は部分一致のみです。" : "")
+    ? [conditions, t("{count}件", { count: numberFormat.format(matches.length) }),
+      ...(semanticUnavailable ? [t("意味検索を利用できなかった検索は部分一致のみです。")] : [])].join(" · ")
     : "";
   searchInfoElement.hidden = !conditions;
-  buildVersionElement.textContent = buildVersion ? "バージョン " + buildVersion : "";
+  buildVersionElement.textContent = buildVersion ? t("バージョン {version}", { version: buildVersion }) : "";
   buildVersionElement.hidden = !buildVersion;
   if (!matches.length) {
-    resultsElement.textContent = "一致する資料はありません。";
+    resultsElement.textContent = t("一致する資料はありません。");
     return;
   }
   const list = document.createElement("ol");
@@ -209,9 +245,9 @@ function render({ searchResults: matches, searches, semanticUnavailable, buildVe
     if (match.parentNotes?.length) {
       const parents = document.createElement("p");
       parents.className = "parents";
-      parents.append("参照元メモ ");
+      parents.append(t("参照元メモ") + " ");
       for (const [index, note] of match.parentNotes.entries()) {
-        if (index) parents.append("、");
+        if (index) parents.append(document.documentElement.lang === "ja" || document.documentElement.lang === "zh-Hans" ? "、" : ", ");
         const source = resultLink(note.href);
         source.textContent = note.title;
         parents.append(source);
@@ -222,7 +258,7 @@ function render({ searchResults: matches, searches, semanticUnavailable, buildVe
       const attachments = document.createElement("div");
       attachments.className = "attachments";
       attachments.setAttribute("role", "group");
-      attachments.setAttribute("aria-label", "添付ファイル");
+      attachments.setAttribute("aria-label", t("添付ファイル"));
       attachments.tabIndex = 0;
       attachments.append(...match.attachments.map((file) => attachmentCard(file, thumbnails.signal)));
       item.append(attachments);
@@ -252,7 +288,8 @@ window.addEventListener("message", ({ source, data }) => {
     send("ui/notifications/initialized");
     reportSize();
   } else if (data.method === "ui/notifications/tool-result") {
-    flushSync(() => render(data.params?._meta));
+    lastResult = data.params?._meta;
+    flushSync(() => render(lastResult));
   } else if (data.method === "ui/resource-teardown") {
     releaseCards();
     window.parent.postMessage({ jsonrpc: "2.0", id: data.id, result: {} }, "*");
@@ -260,7 +297,7 @@ window.addEventListener("message", ({ source, data }) => {
 });
 new ResizeObserver(reportSize).observe(widgetElement);
 send("ui/initialize", {
-  appInfo: { name: "MitamaPokkeの検索結果", version: "1.0.0" },
+  appInfo: { name: t("MitamaPokkeの検索結果"), version: "1.0.0" },
   appCapabilities: { availableDisplayModes: ["inline"] },
   protocolVersion: "2026-01-26",
 }, initializeId);

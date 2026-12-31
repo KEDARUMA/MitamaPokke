@@ -7,7 +7,7 @@ import buildVersion from "../dist/web/build-version.txt";
 // 検索ツールとChatGPT内の表示を結び付けるMCPリソース。
 export const SEARCH_UI = {
   uri: "ui://mitamapokke/search-results-" + buildVersion + ".html",
-  name: "MitamaPokkeの検索結果",
+  name: "MitamaPokke search results",
   mimeType: "text/html;profile=mcp-app",
 };
 
@@ -26,7 +26,7 @@ export function searchUiResource(env, url, uri) {
       ui: { domain: origin, csp: { resourceDomains: [origin], connectDomains: [origin] } },
       "openai/widgetCSP": { redirect_domains: [origin] },
       "openai/ui": { availableDisplayModes: ["inline"] },
-      "openai/widgetDescription": "検索で一致した資料を番号付きのカードで表示します。表紙やタイトルからWebのメモやファイルを開けます。",
+      "openai/widgetDescription": "Displays matching items as numbered cards. Open a note or file from its cover or title.",
     },
   };
 }

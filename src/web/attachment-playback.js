@@ -1,3 +1,4 @@
+import { t } from "./messages.js";
 // 音声と動画で、再生・シーク・音量・速度の操作を共有する。
 export function setupAttachmentPlayback(dialog) {
   const controls = dialog.querySelector(".attachment-playback");
@@ -85,7 +86,7 @@ export function setupAttachmentPlayback(dialog) {
 
   function updatePlayback() {
     const paused = media.paused || media.ended;
-    const name = paused ? "再生" : "一時停止";
+    const name = paused ? t("再生") : t("一時停止");
     play.dataset.paused = String(paused);
     play.setAttribute("aria-label", name);
     play.title = name;
@@ -93,7 +94,7 @@ export function setupAttachmentPlayback(dialog) {
 
   function updateVolume() {
     const muted = media.muted || media.volume === 0;
-    const name = muted ? "ミュート解除" : "ミュート";
+    const name = muted ? t("ミュート解除") : t("ミュート");
     mute.dataset.muted = String(muted);
     mute.setAttribute("aria-label", name);
     mute.title = name;

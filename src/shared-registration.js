@@ -3,6 +3,8 @@ import { saveWebNote } from "./web-notes.js";
 import { checkWebUploadSize } from "./web-uploads.js";
 import { createShareDraft } from "./share-composer.js";
 import { NOTE_MIME_TYPES } from "./document-view.js";
+import { supportedLocale } from "./locale.js";
+import { translate } from "./web/messages.js";
 
 // iPhoneがファイル名を渡さなかった場合に使う拡張子。
 const SHARED_FILE_EXTENSIONS = new Map([
@@ -62,14 +64,15 @@ async function readSharedText(request) {
 }
 
 // 共有された本文と、受信済みの添付を通常のメモ登録に渡す。
-export function saveSharedNote(request, env, content, attachments = [], labels = "", format = "text") {
+export function saveSharedNote(request, env, content, attachments = [], labels = "", format = "text", locale = "ja") {
   if (!content && !attachments.length) throw new RequestError(400, "共有するURLまたは文章を指定してください。");
   const form = new FormData();
   const extension = { text: "txt", markdown: "md", html: "html" }[format];
-  const body = content || (format === "html" ? "<p>添付ファイル</p>" : "添付ファイル");
+  const attachmentText = translate(locale, "添付ファイル");
+  const body = content || (format === "html" ? "<p>" + attachmentText + "</p>" : attachmentText);
   form.set("format", format);
   form.set("editor", format === "text" ? "1" : "source");
-  form.set("body", new Blob([body], { type: NOTE_MIME_TYPES[format] }), "共有メモ." + extension);
+  form.set("body", new Blob([body], { type: NOTE_MIME_TYPES[format] }), translate(locale, "共有メモ") + "." + extension);
   if (labels.trim()) form.set("labels", labels);
   for (const id of attachments) form.append("uploadedAttachment", id);
   return saveWebNote(new Request(request.url, { method: "POST", body: form }), env);
@@ -108,7 +111,9 @@ async function readSharedFile(request, env, iphone) {
       if (length !== null) body = request.body.pipeThrough(new FixedLengthStream(size));
     }
     const extension = SHARED_FILE_EXTENSIONS.get(mimeType) ?? "bin";
-    fileName = `${mimeType.startsWith("image/") ? "共有画像" : "共有ファイル"}.${extension}`;
+    const locale = supportedLocale(request.headers.get("X-Mitamapokke-Locale")) ?? "ja";
+    const name = translate(locale, mimeType.startsWith("image/") ? "共有画像" : "共有ファイル");
+    fileName = name + "." + extension;
   }
   return { body, fileName, mimeType };
 }

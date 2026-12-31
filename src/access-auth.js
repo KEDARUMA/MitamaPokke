@@ -1,5 +1,7 @@
 import { readBounded } from "./originals.js";
 import { authenticationPage } from "./auth-page.js";
+import { localeFromCookie } from "./locale.js";
+import { translate } from "./web/messages.js";
 
 // Accessを使う環境だけ、従来のトークン認証を切り替える。
 export function usesCloudflareAccess(env) {
@@ -53,7 +55,8 @@ function emptyResponse(status) {
 
 // 初期設定コードを確認し、同時に送信されても所有者は一度だけ登録する。
 async function handleSetup(request, env, url, email, expected, resetDigest) {
-  if (request.method === "GET") return setupPage();
+  const locale = localeFromCookie(request.headers.get("cookie") ?? "");
+  if (request.method === "GET") return setupPage(locale);
   if (request.method !== "POST") {
     return new Response(null, { status: 405, headers: { allow: "GET, POST", "cache-control": "no-store" } });
   }
@@ -63,11 +66,11 @@ async function handleSetup(request, env, url, email, expected, resetDigest) {
   }
   const form = new URLSearchParams(new TextDecoder().decode(await readBounded(request.body, 1024)));
   const code = form.get("code")?.trim() ?? "";
-  if (!/^[a-f0-9]{64}$/.test(code)) return setupPage(true);
+  if (!/^[a-f0-9]{64}$/.test(code)) return setupPage(locale, true);
   const encoder = new TextEncoder();
   const received = resetDigest === null ? code
     : new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(code))).toHex();
-  if (!crypto.subtle.timingSafeEqual(encoder.encode(received), encoder.encode(expected))) return setupPage(true);
+  if (!crypto.subtle.timingSafeEqual(encoder.encode(received), encoder.encode(expected))) return setupPage(locale, true);
 
   // コードを照合してから保存するまでに再発行された場合は、古いリクエストを受け付けない。
   const result = await env.DB.prepare(`
@@ -80,14 +83,14 @@ async function handleSetup(request, env, url, email, expected, resetDigest) {
 }
 
 // コードをURLや応答本文に出さず、同じオリジンのフォームで受け取る。
-function setupPage(invalid = false) {
+function setupPage(locale, invalid = false) {
   return authenticationPage("MitamaPokkeの初期設定", `
     <form class="auth-form" method="post" action="/setup">
-      <label for="setup-code">初期設定コード</label>
+      <label for="setup-code">${translate(locale, "初期設定コード")}</label>
       <input type="password" id="setup-code" name="code" autocomplete="off" maxlength="64" required>
-      <button class="primary" type="submit">設定を完了する</button>
+      <button class="primary" type="submit">${translate(locale, "設定を完了する")}</button>
     </form>`, {
-    status: invalid ? 403 : 200,
+    locale, status: invalid ? 403 : 200,
     error: invalid ? "初期設定コードを確認してください。" : "",
   });
 }

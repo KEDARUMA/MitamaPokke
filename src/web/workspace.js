@@ -1,3 +1,4 @@
+import { t, translateError } from "./messages.js";
 import { formatNoteLabels } from "../note-labels.js";
 import { noteImagePath } from "../note-image-path.js";
 import { composeSharedNoteBody, NOTE_MIME_TYPES, serializeEditedNote } from "../document-view.js";
@@ -16,7 +17,8 @@ import { attachmentDocumentFormat, attachmentMedia } from "../attachment-types.j
 import fileIcons from "../../assets/file-icons/extensions.json";
 
 // 新規メモの保存とダウンロードに使うファイル名。
-const NOTE_FILE_NAMES = { text: "メモ.txt", markdown: "メモ.md", html: "メモ.html" };
+// 新しいメモのファイル名だけを表示言語に合わせる。
+const NOTE_FILE_NAMES = { text: t("メモ") + ".txt", markdown: t("メモ") + ".md", html: t("メモ") + ".html" };
 
 // 背景で始まり背景で終わったクリックだけを、既存の閉じる操作へ渡す。
 function setupModalBackdrop(dialog, close) {
@@ -89,13 +91,13 @@ export function startWorkspace() {
 
   // APIから返る索引状態を画面表示に変換する。
   const stateLabels = {
-    pending: "索引化を待っています",
-    processing: "本文を索引化しています",
-    indexed: "本文を検索できます",
-    skipped: "原本を保存しました。この形式の本文は検索対象外です",
-    failed: "索引化に失敗しました",
-    not_indexed: "索引化されていません",
-    unavailable: "索引の状態を取得できません",
+    pending: t("索引化を待っています"),
+    processing: t("本文を索引化しています"),
+    indexed: t("本文を検索できます"),
+    skipped: t("原本を保存しました。この形式の本文は検索対象外です"),
+    failed: t("索引化に失敗しました"),
+    not_indexed: t("索引化されていません"),
+    unavailable: t("索引の状態を取得できません"),
   };
   const waiting = new Set(["pending", "processing"]);
   const retryable = new Set(["failed", "unavailable", "not_indexed"]);
@@ -120,7 +122,7 @@ export function startWorkspace() {
   // 応答や進捗が止まったまま待ち続けない。
   const importTimeout = 120_000;
   const importSources = {
-    auto: "自動判定",
+    auto: t("自動判定"),
     "google-keep": "Google Keep",
     evernote: "Evernote",
     notion: "Notion",
@@ -142,12 +144,12 @@ export function startWorkspace() {
   function apiResult(status, result) {
     if (status < 200 || status >= 300) {
       const error = new Error(status === 401
-        ? (accessAuth ? "ログインし直してください。" : "Webアクセストークンを確認してください。")
-        : result?.error ?? "操作に失敗しました。");
+        ? (accessAuth ? t("ログインし直してください。") : t("Webアクセストークンを確認してください。"))
+        : result?.error ? translateError(locale, result.error) : t("操作に失敗しました。"));
       error.status = status;
       throw error;
     }
-    if (!result) throw new Error("処理結果を取得できませんでした。");
+    if (!result) throw new Error(t("処理結果を取得できませんでした。"));
     return result;
   }
 
@@ -159,8 +161,8 @@ export function startWorkspace() {
         && response.headers.get("content-type")?.includes("text/html")) {
       const body = await response.text();
       const limited = /(?:Error code|error code|error-code[^>]*>)\s*1102\b/.test(body);
-      const error = new Error(limited ? "CloudflareのCPU時間制限で取り込みが中断しました（1102）。"
-        : "サーバーが取り込み処理に応答できませんでした（HTTP 503）。");
+      const error = new Error(limited ? t("CloudflareのCPU時間制限で取り込みが中断しました（1102）。")
+        : t("サーバーが取り込み処理に応答できませんでした（HTTP 503）。"));
       throw error;
     }
     return apiResult(response.status, await response.json().catch(() => null));
@@ -169,7 +171,7 @@ export function startWorkspace() {
   // 状況メッセージの内容と色を更新する。
   function showStatus(id, message, error = false) {
     const target = element(id);
-    target.textContent = message;
+    target.textContent = translateError(locale, message);
     target.dataset.error = String(error);
   }
 
@@ -230,7 +232,10 @@ export function startWorkspace() {
   let displayedRevision;
   let checkedNote;
   const libraryPollInterval = 30_000; // 表示中に外部の変更を確認する間隔。
-  const dateFormat = new Intl.DateTimeFormat("ja-JP", { dateStyle: "medium" });
+  const locale = document.documentElement.lang;
+  const dateFormat = new Intl.DateTimeFormat(locale, { dateStyle: "medium" });
+  const numberFormat = new Intl.NumberFormat(locale);
+  const listFormat = new Intl.ListFormat(locale);
   const textOrder = new Intl.Collator("ja-JP", { sensitivity: "base" });
   const boardLayouts = new Map();
 
@@ -244,7 +249,7 @@ export function startWorkspace() {
   async function ensureLibrary() {
     librarySync ??= (async () => {
       while (!(await request("/api/library/sync", { method: "POST" })).complete) {
-        showStatus("library-status", "保存済みの資料を一覧に追加しています…");
+        showStatus("library-status", t("保存済みの資料を一覧に追加しています…"));
       }
     })().catch((error) => {
       librarySync = null;
@@ -266,7 +271,7 @@ export function startWorkspace() {
       libraryItems = [];
       renderCards(list, libraryItems);
       more.hidden = true;
-      showStatus("library-status", "資料を読み込んでいます…");
+      showStatus("library-status", t("資料を読み込んでいます…"));
     }
     try {
       await ensureLibrary();
@@ -297,7 +302,7 @@ export function startWorkspace() {
       libraryView.offset = offset;
       more.hidden = offset === null;
       showStatus("library-status", list.children.length ? "" :
-        libraryView.trash ? "ゴミ箱は空です。" : "表示する資料はありません。");
+        libraryView.trash ? t("ゴミ箱は空です。") : t("表示する資料はありません。"));
       return true;
     } catch (error) {
       if (!background && sequence === libraryView.sequence) showStatus("library-status", error.message, true);
@@ -315,7 +320,7 @@ export function startWorkspace() {
     libraryView.trash = trash;
     libraryView.label = label;
     libraryView.includeDescendants = includeDescendants;
-    element("library-title").textContent = trash ? "ゴミ箱" : label || "すべての資料";
+    element("library-title").textContent = trash ? t("ゴミ箱") : label || t("すべての資料");
     element("library-all").setAttribute("aria-current", !trash && !label ? "page" : "false");
     element("library-trash").setAttribute("aria-current", trash ? "page" : "false");
     element("library-browser").hidden = false;
@@ -341,7 +346,7 @@ export function startWorkspace() {
   // 一覧の形式名を、代表的なファイル形式では読みやすく表示する。
   function fileType(item) {
     const names = {
-      "text/plain": "プレーンテキスト", "text/markdown": "Markdown", "text/html": "HTML",
+      "text/plain": t("プレーンテキスト"), "text/markdown": "Markdown", "text/html": "HTML",
       "application/pdf": "PDF", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "Excel",
     };
     return names[item.mimeType] || item.mimeType;
@@ -389,11 +394,11 @@ export function startWorkspace() {
   // 専用ダイアログに表示するファイル情報を組み立てる。
   function renderDocumentInformation(item) {
     const values = [
-      ["ファイル名", item.fileName],
-      ["作成日", item.createdAt == null ? "" : dateFormat.format(item.createdAt)],
-      ["更新日", item.updatedAt == null ? "" : dateFormat.format(item.updatedAt)],
-      ["ファイル形式", fileType(item)],
-      ["サイズ", item.size == null ? "" : new Intl.NumberFormat("ja-JP").format(item.size) + " バイト"],
+      [t("ファイル名"), item.fileName],
+      [t("作成日"), item.createdAt == null ? "" : dateFormat.format(item.createdAt)],
+      [t("更新日"), item.updatedAt == null ? "" : dateFormat.format(item.updatedAt)],
+      [t("ファイル形式"), fileType(item)],
+      [t("サイズ"), item.size == null ? "" : t("{count} バイト", { count: numberFormat.format(item.size) })],
     ];
     const list = element("document-meta");
     list.replaceChildren();
@@ -454,7 +459,7 @@ export function startWorkspace() {
     const host = trigger.closest("dialog") ?? element("app");
     if (documentMenu.parentElement.parentElement !== host) host.append(documentMenu.parentElement);
     const trash = element("document-trash");
-    trash.replaceChildren(uiIcon(item?.trashedAt ? "restore" : "trash"), item?.trashedAt ? "復元" : "ゴミ箱に移動");
+    trash.replaceChildren(uiIcon(item?.trashedAt ? "restore" : "trash"), item?.trashedAt ? t("復元") : t("ゴミ箱に移動"));
     trash.hidden = !item || item.manageable === 0;
     const download = element("document-download");
     download.hidden = true;
@@ -537,7 +542,7 @@ export function startWorkspace() {
       const item = { ...file, ...file.webItem };
       item.mimeType ??= file.mimeType;
       if (item.trashedAt) {
-        showStatus("library-status", "アイテムがゴミ箱に入っています。", true);
+        showStatus("library-status", t("アイテムがゴミ箱に入っています。"), true);
         return;
       }
       await openLibraryItem(item, element("library-all"), file);
@@ -554,7 +559,7 @@ export function startWorkspace() {
     const view = { item, trigger: attachmentTrash };
     attachmentDetail = view;
     body.classList.remove("document-media-file");
-    body.textContent = "資料を読み込んでいます…";
+    body.textContent = t("資料を読み込んでいます…");
     attachmentDialog.style.removeProperty("--document-media-ratio");
     for (const control of [attachmentParent, attachmentInformation, attachmentDownload, attachmentTrash, attachmentRetry]) {
       control.hidden = true;
@@ -574,7 +579,7 @@ export function startWorkspace() {
       attachmentInformation.hidden = attachmentDownload.hidden = false;
       setupDownload(attachmentDownload, file, "attachment-detail-status");
       attachmentTrash.hidden = item.manageable === 0;
-      attachmentTrash.title = view.item.trashedAt ? "復元" : "ゴミ箱に移動";
+      attachmentTrash.title = view.item.trashedAt ? t("復元") : t("ゴミ箱に移動");
       attachmentTrash.setAttribute("aria-label", attachmentTrash.title);
       attachmentTrash.querySelector("use").setAttribute("href", view.item.trashedAt ? "#icon-restore" : "#icon-trash");
       showRegistrationIndex(file);
@@ -593,7 +598,7 @@ export function startWorkspace() {
     const media = previewable && (kind === "image" || kind === "video");
     const gallery = document.createElement("ul");
     gallery.className = media ? "attachment-gallery document-file-gallery" : "attachment-gallery";
-    gallery.setAttribute("aria-label", "添付ファイル");
+    gallery.setAttribute("aria-label", t("添付ファイル"));
     body.classList.toggle("document-media-file", media);
     const fit = media ? (width, height) => {
       if (width && height) dialog.style.setProperty("--document-media-ratio", width / height);
@@ -621,12 +626,12 @@ export function startWorkspace() {
     richEditor.close();
     filePreview?.dispose();
     filePreview = null;
-    element("document-title").textContent = "メモ";
+    element("document-title").textContent = t("メモ");
     const body = element("document-body");
     body.classList.remove("document-media-file");
     documentDialog.style.removeProperty("--document-media-ratio");
     const editable = !item.trashedAt && item.manageable !== 0;
-    body.textContent = "資料を読み込んでいます…";
+    body.textContent = t("資料を読み込んでいます…");
     updateEditorControls();
     showStatus("document-status", "");
     if (registrationIndex?.id === item.id) showRegistrationIndex(registrationIndex);
@@ -646,7 +651,7 @@ export function startWorkspace() {
         if (!editable || !note.editable || note.trashedAt) {
           documentDialog.close();
           openDocumentMenu({ ...item, trashedAt: note.trashedAt }, trigger);
-          if (!note.trashedAt) showStatus("document-menu-status", "このメモは本文を編集できません。");
+          if (!note.trashedAt) showStatus("document-menu-status", t("このメモは本文を編集できません。"));
           return;
         }
         noteDraft = { note, format: note.format, dirty: false, pendingFiles: [], removedAttachments: new Set() };
@@ -673,7 +678,7 @@ export function startWorkspace() {
     if (!draft || draft.saving || newDocument?.saving || newDocument?.share || newDocument?.mode === "file" || !files.length) return;
     const pending = [...new Set([...draft.pendingFiles, ...files])];
     if (pending.length > 12) {
-      showStatus("document-status", "添付は一度に12件まで追加できます。", true);
+      showStatus("document-status", t("添付は一度に12件まで追加できます。"), true);
       return;
     }
     if (pending.some((file) => file.size > uploadLimit)) {
@@ -781,7 +786,7 @@ export function startWorkspace() {
     open.title = name;
     if (previewable) {
       open.type = "button";
-      open.setAttribute("aria-label", name + " をプレビュー");
+      open.setAttribute("aria-label", t("{name} をプレビュー", { name }));
       open.setAttribute("aria-haspopup", "dialog");
       open.setAttribute("aria-controls", "attachment-preview");
     }
@@ -791,7 +796,7 @@ export function startWorkspace() {
     open.append(caption);
     remove.type = "button";
     remove.className = "attachment-remove";
-    remove.title = name + " を外す";
+    remove.title = t("{name} を外す", { name });
     remove.setAttribute("aria-label", remove.title);
     remove.append(uiIcon("close"));
     remove.addEventListener("click", () => removeAttachment(file, saved));
@@ -807,7 +812,7 @@ export function startWorkspace() {
         if (!saved) return file.arrayBuffer();
         const original = Date.parse(file.expiresAt) > Date.now() ? file : await request("/api/files/" + file.id);
         const response = await fetch(localOriginalUrl(original.downloadUrl), { signal: controller.signal, mode: "same-origin" });
-        if (!response.ok) throw new Error("PDFを取得できませんでした。");
+        if (!response.ok) throw new Error(t("PDFを取得できませんでした。"));
         return response.arrayBuffer();
       };
       const density = Math.min(2, window.devicePixelRatio || 1);
@@ -817,7 +822,7 @@ export function startWorkspace() {
         fallback.hidden = true;
         canvas.dispatchEvent(new Event("previewready"));
       }).catch(() => {
-        if (!controller.signal.aborted) fallback.title = "PDFのプレビューを表示できません";
+        if (!controller.signal.aborted) fallback.title = t("PDFのプレビューを表示できません");
       });
     } else if (previewable && kind === "image") {
       const preview = document.createElement("img");
@@ -828,7 +833,7 @@ export function startWorkspace() {
         fallback.hidden = true;
         onFit?.(preview.naturalWidth, preview.naturalHeight);
       }, { signal: controller.signal });
-      preview.addEventListener("error", () => { fallback.title = "画像のプレビューを表示できません"; });
+      preview.addEventListener("error", () => { fallback.title = t("画像のプレビューを表示できません"); });
       if (saved) preview.src = localOriginalUrl(file.downloadUrl);
       else {
         objectUrl = URL.createObjectURL(file);
@@ -850,7 +855,7 @@ export function startWorkspace() {
         fallback.hidden = true;
         onFit?.(canvas.width, canvas.height);
       }).catch(() => {
-        if (!controller.signal.aborted) fallback.title = "この動画のサムネイルを表示できません。";
+        if (!controller.signal.aborted) fallback.title = t("この動画のサムネイルを表示できません。");
       });
     }
     const entry = { card, open, remove, file, saved, thumbnail, previewable, dispose() {
@@ -884,7 +889,7 @@ export function startWorkspace() {
     }
     attachmentDrop.hidden = !draft || Boolean(share && !files.length);
     list.hidden = !files.length;
-    list.setAttribute("aria-label", registeringFiles ? "登録するファイル" : "添付ファイル");
+    list.setAttribute("aria-label", registeringFiles ? t("登録するファイル") : t("添付ファイル"));
     const savedFiles = new Set(saved);
     for (const file of files) {
       if (!attachmentCards.has(file)) {
@@ -919,7 +924,7 @@ export function startWorkspace() {
   // 本文を描画し直さず、フッターだけにピン留めの状態を反映する。
   function updateNotePin() {
     const pinned = noteDraft?.note.pinnedAt != null;
-    const label = pinned ? "ピン留めを解除" : "ピン留め";
+    const label = pinned ? t("ピン留めを解除") : t("ピン留め");
     notePin.setAttribute("aria-pressed", String(pinned));
     notePin.setAttribute("aria-label", label);
     notePin.title = label;
@@ -963,7 +968,7 @@ export function startWorkspace() {
     element("document-draft-download").disabled = saving;
     noteDownload.hidden = !activeDocumentDetails;
     if (activeDocumentDetails) setupDownload(noteDownload, activeDocumentDetails);
-    const trashLabel = activeDocument?.trashedAt ? "復元" : "ゴミ箱に移動";
+    const trashLabel = activeDocument?.trashedAt ? t("復元") : t("ゴミ箱に移動");
     noteTrash.hidden = !activeDocumentDetails || activeDocument?.manageable === 0;
     noteTrash.disabled = saving;
     noteTrash.title = trashLabel;
@@ -1076,11 +1081,11 @@ export function startWorkspace() {
     if (noteDraft !== draft || !canRefreshOpenNote()) return;
     checkedNote = { draft, revision };
     if (note?.trashedAt) {
-      showStatus("document-status", "このメモは別の画面でゴミ箱に移動されました。", true);
+      showStatus("document-status", t("このメモは別の画面でゴミ箱に移動されました。"), true);
       return;
     }
     if (!note || !note.editable) {
-      showStatus("document-status", "別の画面でメモが変更されました。一覧から開き直してください。", true);
+      showStatus("document-status", t("別の画面でメモが変更されました。一覧から開き直してください。"), true);
       return;
     }
     if (draft.note.pinnedAt === pinnedAtOnRequest) {
@@ -1093,13 +1098,13 @@ export function startWorkspace() {
         && note.attachments.length === existingAttachments.length
         && note.attachments.every((file, index) => file.id === existingAttachments[index].id && file.path === existingAttachments[index].path)) return;
     if (draft.dirty || documentLabelsChanged(draft) || draft.pendingFiles.length || draft.removedAttachments.size) {
-      showStatus("document-status", "別の画面でメモが更新されました。編集中の内容は保持しています。", true);
+      showStatus("document-status", t("別の画面でメモが更新されました。編集中の内容は保持しています。"), true);
       return;
     }
     draft.note = { ...note, pinnedAt: draft.note.pinnedAt };
     draft.format = note.format;
     renderNoteBody();
-    showStatus("document-status", "メモを更新しました。");
+    showStatus("document-status", t("メモを更新しました。"));
   }
 
   // 表示中の検索条件や一覧のページ数を引き継いで読み直す。
@@ -1196,7 +1201,7 @@ export function startWorkspace() {
         const last = previous.find(({ id }) => id === job.id);
         if (job.background || !last) continue;
         const message = last.pausing && job.state === "queued"
-          ? "一時停止しました。履歴から再開できます。" : importProgress(job);
+          ? t("一時停止しました。履歴から再開できます。") : importProgress(job);
         showStatus("import-status", message, job.state === "failed");
         if (job.state === "failed" && element("import-dialog").open) window.alert(message);
         if (job.state === "complete") void refreshDocumentResults();
@@ -1214,7 +1219,7 @@ export function startWorkspace() {
     if (document.hidden || (requireToken && !webToken)) return;
     void refreshImportJobs().catch(() => {
       if (importJobs.some((job) => job.background)) {
-        element("header-import-status").textContent = "進捗を取得できません。接続を確認しています。";
+        element("header-import-status").textContent = t("進捗を取得できません。接続を確認しています。");
       }
     });
   }
@@ -1236,14 +1241,19 @@ export function startWorkspace() {
 
   // 新規保存、重複、ゴミ箱をそれぞれ件数で表示する。
   function importProgress(job) {
-    const trash = job.source === "google-keep" ? `、ゴミ箱 ${job.trashed}件` : "";
-    const count = `新規 ${job.imported}件、登録済み ${job.duplicates}件` + trash;
-    if (job.state === "complete") return "完了　" + count;
-    if (job.state === "uploading") return job.error ?? "ファイルの受信を確認できます";
-    if (job.state === "needs_source") return job.error;
-    const progress = job.total === null ? `${job.processed}件処理済み` : `${job.processed}/${job.total}件`;
-    if (job.error) return progress + "　" + job.error + " 履歴から再開できます。";
-    return (job.pausing ? "一時停止を待っています　" : "") + progress + "　" + count;
+    const trash = job.source === "google-keep" ? t("、ゴミ箱 {trashed}件", { trashed: numberFormat.format(job.trashed) }) : "";
+    const count = t("新規 {imported}件、登録済み {duplicates}件", {
+      imported: numberFormat.format(job.imported), duplicates: numberFormat.format(job.duplicates),
+    }) + trash;
+    if (job.state === "complete") return t("完了") + " · " + count;
+    const error = translateError(locale, job.error);
+    if (job.state === "uploading") return error ?? t("ファイルの受信を確認できます");
+    if (job.state === "needs_source") return error;
+    const processed = numberFormat.format(job.processed);
+    const progress = job.total === null ? t("{processed}件処理済み", { processed })
+      : t("{processed}/{total}件", { processed, total: numberFormat.format(job.total) });
+    if (error) return [progress, error, t("履歴から再開できます。")].join(" · ");
+    return [job.pausing && t("一時停止を待っています"), progress, count].filter(Boolean).join(" · ");
   }
 
   // 開始・確定・処理の応答を待つ時間に上限を設ける。
@@ -1251,8 +1261,8 @@ export function startWorkspace() {
     try {
       return await request(path, { ...options, signal: AbortSignal.timeout(importTimeout) });
     } catch (error) {
-      if (error.name === "TimeoutError") throw new Error("サーバーから応答がありません。取り込み履歴を確認してください。");
-      if (error.name === "TypeError") throw new Error("通信が切れました。取り込み履歴を確認してください。");
+      if (error.name === "TimeoutError") throw new Error(t("サーバーから応答がありません。取り込み履歴を確認してください。"));
+      if (error.name === "TypeError") throw new Error(t("通信が切れました。取り込み履歴を確認してください。"));
       throw error;
     }
   }
@@ -1268,7 +1278,7 @@ export function startWorkspace() {
       function waitForProgress() {
         clearTimeout(timer);
         timer = setTimeout(() => {
-          reject(new Error("ファイルの送信が2分間進みませんでした。"));
+          reject(new Error(t("ファイルの送信が2分間進みませんでした。")));
           upload.abort();
         }, importTimeout);
       }
@@ -1280,13 +1290,13 @@ export function startWorkspace() {
       upload.addEventListener("loadend", () => clearTimeout(timer));
       upload.addEventListener("load", () => {
         try {
-          if (upload.status === 413 && !upload.response) throw new Error("ファイルが大きすぎて送信できません。");
+          if (upload.status === 413 && !upload.response) throw new Error(t("ファイルが大きすぎて送信できません。"));
           resolve(apiResult(upload.status, upload.response));
         } catch (error) {
           reject(error);
         }
       });
-      upload.addEventListener("error", () => reject(new Error("送信が中断しました。取り込み履歴を確認してください。")));
+      upload.addEventListener("error", () => reject(new Error(t("送信が中断しました。取り込み履歴を確認してください。"))));
       waitForProgress();
       upload.send(part);
     });
@@ -1331,11 +1341,11 @@ export function startWorkspace() {
     if (!job) return;
     element("import-pause").disabled = job.pausing;
     const percent = job.total > 0 ? Math.min(100, Math.floor(100 * job.processed / job.total)) : null;
-    const stage = job.pausing ? "一時停止を待っています" : job.state === "queued" && !job.processed ? "取り込み待ち"
-      : job.source === "auto" ? "形式を確認中" : `${importSources[job.source]}を取り込み中`;
+    const stage = job.pausing ? t("一時停止を待っています") : job.state === "queued" && !job.processed ? t("取り込み待ち")
+      : job.source === "auto" ? t("形式を確認中") : t("{source}を取り込み中", { source: importSources[job.source] });
     displayImportProgress(stage, percent, importProgress(job));
     const age = Math.max(0, Math.floor((Date.now() - job.updatedAt) / 1000));
-    element("import-elapsed").textContent = age >= 10 ? `前回の進捗更新から ${age}秒` : "";
+    element("import-elapsed").textContent = age >= 10 ? t("前回の進捗更新から {age}秒", { age: numberFormat.format(age) }) : "";
   }
 
   // 件数が確定するまではスピナーだけを表示する。
@@ -1361,8 +1371,8 @@ export function startWorkspace() {
         element("import-progress").hidden = false;
         element("import-elapsed").textContent = "";
         const report = (percent) => displayImportProgress(
-          percent === 100 ? "送信結果を確認中" : "ファイルを送信中", percent,
-          "送信が完了するまでこの画面を開いたままにしてください。");
+          percent === 100 ? t("送信結果を確認中") : t("ファイルを送信中"), percent,
+          t("送信が完了するまでこの画面を開いたままにしてください。"));
         report(0);
         job = await sendImportFile(file, report);
         element("import-file").value = "";
@@ -1377,7 +1387,7 @@ export function startWorkspace() {
       if (job.state === "failed") window.alert(importProgress(job));
     } catch (error) {
       showStatus("import-status", error.message, true);
-      window.alert(error.message);
+      window.alert(translateError(locale, error.message));
     } finally {
       importSubmitting = false;
       renderImportState();
@@ -1392,7 +1402,7 @@ export function startWorkspace() {
     const summary = document.createElement("summary");
     const info = match.keep ?? match.sourceNote;
     summary.textContent = match.keep
-      ? ["Google Keep", info.isPinned && "ピン留め", info.isArchived && "アーカイブ", ...info.labels].filter(Boolean).join(" · ")
+      ? ["Google Keep", info.isPinned && t("ピン留め"), info.isArchived && t("アーカイブ"), ...info.labels].filter(Boolean).join(" · ")
       : [importSources[info.source], ...(info.hierarchy ?? []), ...(info.tags ?? [])].join(" · ");
     const content = document.createElement("div");
     details.append(summary, content);
@@ -1403,10 +1413,10 @@ export function startWorkspace() {
         const view = await request("/api/files/" + match.id);
         const note = view.keep ?? view.sourceNote;
         const dates = document.createElement("p");
-        const format = (value) => new Date(value).toLocaleString("ja-JP");
+        const format = (value) => new Date(value).toLocaleString(locale);
         const created = view.keep ? note.createdTimestampUsec / 1000 : note.createdAt;
         const updated = view.keep ? note.userEditedTimestampUsec / 1000 : note.updatedAt;
-        dates.textContent = [created && "作成 " + format(created), updated && "更新 " + format(updated)]
+        dates.textContent = [created && t("作成 {date}", { date: format(created) }), updated && t("更新 {date}", { date: format(updated) })]
           .filter(Boolean).join("　");
         content.replaceChildren(dates);
         if (note.path) {
@@ -1417,9 +1427,9 @@ export function startWorkspace() {
         if (note.textAvailable === false || note.warningCount || note.missingAttachments?.length) {
           const notice = document.createElement("p");
           notice.textContent = [
-            note.textAvailable === false && "検索用の文字を取得できませんでした。",
-            note.warningCount && `セクションの読み取り時に${note.warningCount}件の警告がありました。`,
-            note.missingAttachments?.length && `元セクションから取得できない添付　${note.missingAttachments.join("、")}`,
+            note.textAvailable === false && t("検索用の文字を取得できませんでした。"),
+            note.warningCount && t("セクションの読み取り時に{count}件の警告がありました。", { count: numberFormat.format(note.warningCount) }),
+            note.missingAttachments?.length && t("元セクションから取得できない添付　{files}", { files: listFormat.format(note.missingAttachments) }),
           ].filter(Boolean).join(" ");
           content.append(notice);
         }
@@ -1439,7 +1449,7 @@ export function startWorkspace() {
         if (note.sourceFile?.downloadUrl) {
           const link = document.createElement("a");
           link.className = "download";
-          link.textContent = "OneNoteの元セクションをダウンロード";
+          link.textContent = t("OneNoteの元セクションをダウンロード");
           setupDownload(link, note.sourceFile);
           content.append(link);
         }
@@ -1464,7 +1474,7 @@ export function startWorkspace() {
     noteDraft = { note: { labels: [] }, format, dirty: false, pendingFiles: [], removedAttachments: new Set() };
     richEditor.close();
     const title = element("document-title");
-    title.textContent = share ? "メモを保存" : "新規登録";
+    title.textContent = share ? t("メモを保存") : t("新規登録");
     title.classList.toggle("visually-hidden", !share);
     const body = element("document-body");
     body.classList.remove("document-media-file");
@@ -1492,7 +1502,7 @@ export function startWorkspace() {
     try { pending = JSON.parse(sessionStorage.getItem(shareComposerResumeKey)); } catch {}
     const ticket = location.hash.slice(1) || pending?.ticket;
     if (!/^[a-f0-9]{32}$/.test(ticket ?? "")) {
-      showStatus("library-status", "共有メニューから開き直してください。", true);
+      showStatus("library-status", t("共有メニューから開き直してください。"), true);
       return;
     }
     history.replaceState(null, "", "#" + ticket);
@@ -1500,11 +1510,11 @@ export function startWorkspace() {
       const result = await requestIncomingShare("read", { ticket });
       if (result.url) return history.replaceState(null, "", "/");
       const { text, labels, format, attachmentIds } = pending?.ticket === ticket ? pending : {};
-      if (!Array.isArray(result.attachments)) throw new Error("共有された添付情報を読み込めませんでした。開き直してください。");
+      if (!Array.isArray(result.attachments)) throw new Error(t("共有された添付情報を読み込めませんでした。開き直してください。"));
       const attachments = attachmentIds
         ? result.attachments.filter(({ id }) => attachmentIds.includes(id))
         : result.attachments;
-      const sourceLabel = /^https?:\/\//i.test(result.shared) ? "共有したURL" : "共有した文章";
+      const sourceLabel = /^https?:\/\//i.test(result.shared) ? t("共有したURL") : t("共有した文章");
       openNewDocument({ ticket, text, labels, format, sourceLabel, summary: result.shared, attachments });
       try { sessionStorage.removeItem(shareComposerResumeKey); } catch {}
     } catch (error) {
@@ -1516,7 +1526,7 @@ export function startWorkspace() {
   function openBrowserShare(receipt, pending, clearLocation) {
     const fileIndexes = new Map(receipt.files.map((file, index) => [file, index]));
     const attachments = receipt.files.filter((_, index) => pending?.indexes?.includes(index) ?? true);
-    const sourceLabel = /^https?:\/\//i.test(receipt.text) ? "共有したURL" : "共有した文章";
+    const sourceLabel = /^https?:\/\//i.test(receipt.text) ? t("共有したURL") : t("共有した文章");
     openNewDocument({
       receiptId: receipt.id, attachments, fileIndexes, clearLocation,
       sourceLabel, summary: receipt.text, text: pending?.text, labels: pending?.labels, format: pending?.format,
@@ -1589,18 +1599,18 @@ export function startWorkspace() {
     registrationIndex = value;
     const failed = [value.indexStatus, value.semanticStatus].find((status) => retryable.has(status));
     const error = value.searchStatus === "failed" || Boolean(failed);
-    const message = value.searchError ?? (indexing(value) ? "保存済み・検索準備中です。"
-      : value.searchStatus === "not_indexed" ? "未索引の資料または添付があります。"
+    const message = translateError(locale, value.searchError) ?? (indexing(value) ? t("保存済み・検索準備中です。")
+      : value.searchStatus === "not_indexed" ? t("未索引の資料または添付があります。")
       : failed ? stateLabels[failed]
-      : value.searchStatus === "limited" ? "文字で検索できます。内容の類似検索は利用できません。" : "");
+      : value.searchStatus === "limited" ? t("文字で検索できます。内容の類似検索は利用できません。") : "");
     showStatus("library-index-status", message, error);
     if (activeDocument?.id === value.id) {
       const documentMessage = message === "" && value.searchError == null && value.searchStatus === "ready"
-        ? "検索可能です。" : message;
+        ? t("検索可能です。") : message;
       showStatus("document-index-status", documentMessage, error);
     }
     const retry = element("retry");
-    retry.title = value.checkAgain ? "索引化を再確認" : "索引化を再試行";
+    retry.title = value.checkAgain ? t("索引化を再確認") : t("索引化を再試行");
     retry.setAttribute("aria-label", retry.title);
     if (activeDocument?.id === value.id) retry.hidden = !canRetryIndex(value.id);
     if (attachmentDetail?.item.id === value.id && attachmentDialog.open) {
@@ -1739,12 +1749,12 @@ export function startWorkspace() {
 
   // 画面の上限表示も起動時に指定された十進MBに合わせる。
   function uploadLimitMessage() {
-    return `1ファイルの上限は${uploadLimit / 1_000_000} MBです。`;
+    return t("1ファイルの上限は{limit} MBです。", { limit: numberFormat.format(uploadLimit / 1_000_000) });
   }
 
   // 添付とインポートで同じ分割順序を使う。
   async function uploadFileParts(file, partSize, send) {
-    if (!Number.isSafeInteger(partSize) || partSize <= 0) throw new Error("分割送信の情報を取得できませんでした。");
+    if (!Number.isSafeInteger(partSize) || partSize <= 0) throw new Error(t("分割送信の情報を取得できませんでした。"));
     const parts = [];
     for (let start = 0, part = 1; start < file.size; start += partSize, part += 1) {
       parts.push(await send(part, file.slice(start, start + partSize), start));
@@ -1792,7 +1802,7 @@ export function startWorkspace() {
 
   // 確定した分割アップロードを引き継ぎ、共有内容を一件のメモとして保存する。
   function saveBrowserShare(share, content, format) {
-    if (share.attachments.length > 12) throw new Error("添付は一度に12件まで追加できます。");
+    if (share.attachments.length > 12) throw new Error(t("添付は一度に12件まで追加できます。"));
     if (share.attachments.some((file) => file.size > uploadLimit)) throw new Error(uploadLimitMessage());
     return finishReceivedShare(share.receiptId, async (receipt) => {
       const uploadedIds = { ...receipt.uploadedIds };
@@ -1801,8 +1811,9 @@ export function startWorkspace() {
         if (id) uploadedDraftFiles.set(file, id);
       }
       const body = composeSharedNoteBody(content, share.summary, format);
-      if (!body && !share.attachments.length) throw new Error("本文を入力してください。");
-      const form = noteForm(format, body || (format === "html" ? "<p>添付ファイル</p>" : "添付ファイル"), NOTE_FILE_NAMES[format], true);
+      if (!body && !share.attachments.length) throw new Error(t("本文を入力してください。"));
+      const attachmentText = t("添付ファイル");
+      const form = noteForm(format, body || (format === "html" ? "<p>" + attachmentText + "</p>" : attachmentText), NOTE_FILE_NAMES[format], true);
       await appendDraftFiles(form, share.attachments);
       let changed = false;
       for (const file of share.attachments) {
@@ -1865,7 +1876,7 @@ export function startWorkspace() {
     }
     if (includeFields && (noteDraft.pendingFiles.length
         || ["image-files", "image-folder"].some((id) => element(id).files.length))) {
-      throw new Error("選んだ添付を保存するには、メモのタブで本文と一緒に保存してください。");
+      throw new Error(t("選んだ添付を保存するには、メモのタブで本文と一緒に保存してください。"));
     }
     return uploadFile(file, false);
   }
@@ -1873,16 +1884,16 @@ export function startWorkspace() {
   // 個別に確定したファイルだけを候補から除き、途中で失敗しても残りを再試行できるようにする。
   async function registerFiles(draft) {
     if (!draft.files.length) {
-      showStatus("document-status", "ファイルを選択してください。", true);
+      showStatus("document-status", t("ファイルを選択してください。"), true);
       return;
     }
     if (!draft.noteFile && noteDraft.pendingFiles.length) {
-      showStatus("document-status", "選んだ添付を保存するには、メモのタブで本文と一緒に保存してください。", true);
+      showStatus("document-status", t("選んだ添付を保存するには、メモのタブで本文と一緒に保存してください。"), true);
       return;
     }
     draft.saving = true;
     updateEditorControls();
-    showStatus("document-status", "保存しています…");
+    showStatus("document-status", t("保存しています…"));
     let result;
     let pendingIndex;
     for (const file of [...draft.files]) {
@@ -1892,7 +1903,7 @@ export function startWorkspace() {
       } catch (error) {
         draft.saving = false;
         updateEditorControls();
-        showStatus("document-status", file.name + " の保存に失敗しました。" + error.message, true);
+        showStatus("document-status", t("{name} の保存に失敗しました。", { name: file.name }) + " " + error.message, true);
         break;
       }
       if (indexing(result)) pendingIndex = result;
@@ -1920,12 +1931,12 @@ export function startWorkspace() {
     const { format } = noteDraft;
     const content = editorContent(format);
     if (!draft.share && !content.trim()) {
-      showStatus("document-status", "本文を入力してください。", true);
+      showStatus("document-status", t("本文を入力してください。"), true);
       return;
     }
     draft.saving = true;
     updateEditorControls();
-    showStatus("document-status", "保存しています…");
+    showStatus("document-status", t("保存しています…"));
     let result;
     try {
       if (draft.share?.receiptId) {
@@ -2014,9 +2025,9 @@ export function startWorkspace() {
       element("board-compose").hidden = true;
       element("library-back").hidden = false;
       element("search-modes").hidden = !semanticEnabled;
-      element("library-title").textContent = "検索結果";
+      element("library-title").textContent = t("検索結果");
       element("search-status").classList.remove("visually-hidden");
-      showStatus("search-status", "検索しています…");
+      showStatus("search-status", t("検索しています…"));
     }
     try {
       await ensureLibrary();
@@ -2028,8 +2039,8 @@ export function startWorkspace() {
         ...(background ? { signal: AbortSignal.timeout(15_000) } : {}),
       });
       if (sequence !== searchSequence || (background && !canRefreshResults())) return false;
-      const message = matches.length ? matches.length + "件見つかりました。" : "一致する資料がありません。";
-      showStatus("search-status", semanticUnavailable ? message + " 意味検索は利用できず、部分一致のみの結果です。" : message,
+      const message = matches.length ? t("{count}件見つかりました。", { count: numberFormat.format(matches.length) }) : t("一致する資料がありません。");
+      showStatus("search-status", semanticUnavailable ? message + " " + t("意味検索は利用できず、部分一致のみの結果です。") : message,
         semanticUnavailable);
       element("search-status").classList.toggle("visually-hidden", matches.length > 0 && !semanticUnavailable);
       searchMatches = matches.map((match) => ({
@@ -2070,7 +2081,7 @@ export function startWorkspace() {
     if (!importSubmitting && !importJobs.some((job) => job.background)) return;
     event.preventDefault();
     if (importSubmitting) {
-      showStatus("import-status", "送信が完了するまでこの画面を開いたままにしてください。");
+      showStatus("import-status", t("送信が完了するまでこの画面を開いたままにしてください。"));
     } else if (!importCloseConfirm.open) {
       importCloseConfirm.returnValue = "";
       importCloseConfirm.showModal();
@@ -2186,7 +2197,7 @@ export function startWorkspace() {
     if (!view || menuCopyLink.hidden) return;
     const copied = await copyText(documentLink(location.origin, view.item.id), menuCopyLink);
     if (documentMenuView !== view || !documentMenu.matches(":popover-open")) return;
-    showStatus("document-menu-status", copied ? "リンクをコピーしました。" : "リンクをコピーできませんでした。", !copied);
+    showStatus("document-menu-status", copied ? t("リンクをコピーしました。") : t("リンクをコピーできませんでした。"), !copied);
     positionDocumentMenu();
   });
   noteCopyLink.addEventListener("click", async () => {
@@ -2194,7 +2205,7 @@ export function startWorkspace() {
     if (noteCopyLink.hidden || !activeDocument) return;
     const copied = await copyText(documentLink(location.origin, activeDocument.id), noteCopyLink);
     if (documentOpening !== opening || !documentDialog.open) return;
-    showStatus("document-status", copied ? "リンクをコピーしました。" : "リンクをコピーできませんでした。", !copied);
+    showStatus("document-status", copied ? t("リンクをコピーしました。") : t("リンクをコピーできませんでした。"), !copied);
   });
   noteCopyContent.addEventListener("click", async () => {
     const draft = noteDraft;
@@ -2202,7 +2213,7 @@ export function startWorkspace() {
     const text = draft.format === "text" ? editorContent("text") : richEditor.convert("text");
     const copied = await copyText(text, noteCopyContent);
     if (noteDraft !== draft || !documentDialog.open) return;
-    showStatus("document-status", copied ? "本文をコピーしました。" : "本文をコピーできませんでした。", !copied);
+    showStatus("document-status", copied ? t("本文をコピーしました。") : t("本文をコピーできませんでした。"), !copied);
   });
   notePin.addEventListener("click", async () => {
     const draft = noteDraft;
@@ -2217,7 +2228,7 @@ export function startWorkspace() {
       draft.note.pinnedAt = pinnedAt;
       void refreshLibrary(false, true, true);
       if (noteDraft === draft && documentDialog.open) {
-        showStatus("document-status", pinned ? "メモをピン留めしました。" : "ピン留めを解除しました。");
+        showStatus("document-status", pinned ? t("メモをピン留めしました。") : t("ピン留めを解除しました。"));
       }
     } catch (error) {
       if (noteDraft === draft && documentDialog.open) showStatus("document-status", error.message, true);
@@ -2446,7 +2457,7 @@ export function startWorkspace() {
       importRevision += 1;
       importJobs = importJobs.map((item) => item.id === paused.id ? paused : item);
       showStatus("import-status", paused.state === "complete" ? importProgress(paused)
-        : paused.pausing ? "現在の処理が終わると一時停止します。" : "一時停止しました。履歴から再開できます。");
+        : paused.pausing ? t("現在の処理が終わると一時停止します。") : t("一時停止しました。履歴から再開できます。"));
       renderImportState();
     } catch (error) {
       showStatus("import-status", error.message, true);
@@ -2461,7 +2472,7 @@ export function startWorkspace() {
     let after = "";
     let checked = 0;
     let incomplete = 0;
-    showStatus("reindex-library-status", "検索索引を作成しています…");
+    showStatus("reindex-library-status", t("検索索引を作成しています…"));
     try {
       do {
         const { items, next } = await request("/api/search/reindex", {
@@ -2470,7 +2481,9 @@ export function startWorkspace() {
         checked += items.length;
         incomplete += items.filter(({ searchStatus }) => searchStatus !== "ready").length;
         after = next;
-        showStatus("reindex-library-status", `${checked}件確認しました。検索準備が完了していない資料は${incomplete}件です。`, incomplete > 0);
+        showStatus("reindex-library-status", t("{checked}件確認しました。検索準備が完了していない資料は{incomplete}件です。", {
+          checked: numberFormat.format(checked), incomplete: numberFormat.format(incomplete),
+        }), incomplete > 0);
       } while (after);
       await refreshDocumentResults();
     } catch (error) {
@@ -2526,8 +2539,8 @@ export function startWorkspace() {
     if (accessAuth) {
       const logout = element("lock");
       logout.hidden = false;
-      logout.setAttribute("aria-label", "ログアウト");
-      logout.title = "ログアウト";
+      logout.setAttribute("aria-label", t("ログアウト"));
+      logout.title = t("ログアウト");
       logout.addEventListener("click", async () => {
         if (!apiPrefix) {
           location.assign("/cdn-cgi/access/logout");
@@ -2536,12 +2549,12 @@ export function startWorkspace() {
         logout.disabled = true;
         try {
           const response = await fetch("/logout", { method: "POST", mode: "same-origin", cache: "no-store" });
-          if (!response.ok) throw new Error("ログアウトできませんでした。もう一度お試しください。");
+          if (!response.ok) throw new Error(t("ログアウトできませんでした。もう一度お試しください。"));
           const accessLogout = new URL("/cdn-cgi/access/logout", location.origin);
           accessLogout.searchParams.set("returnTo", new URL("/login", location.origin).href);
           location.replace(accessLogout.href);
         } catch {
-          showStatus("library-status", "ログアウトできませんでした。もう一度お試しください。", true);
+          showStatus("library-status", t("ログアウトできませんでした。もう一度お試しください。"), true);
           logout.disabled = false;
         }
       });

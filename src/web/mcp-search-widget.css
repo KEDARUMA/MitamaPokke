@@ -1,6 +1,7 @@
 :root { color-scheme: light dark; font: 15px/1.45 system-ui, sans-serif; }
 body { margin: 0; }
 main { padding: 4px 8px; }
+#widget-language { font: inherit; color: inherit; max-width: 100%; margin-bottom: .4rem; }
 #widget .library-items { margin: 0; padding: 0; list-style: none; }
 #widget .library-card { box-sizing: border-box; color: var(--ink); font: 16px/1.65 -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Yu Gothic", sans-serif; }
 #widget h3 { margin: 0; font-weight: inherit; }

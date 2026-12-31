@@ -20,6 +20,8 @@ import { catalogStatement } from "./library-store.js";
 import { abortWebUpload, finishWebUpload, startWebUpload, webUploadLimit, writeWebUploadPart } from "./web-uploads.js";
 import { saveSharedItem, saveSharedNote, saveShortcutNote } from "./shared-registration.js";
 import { expireShareDrafts, handleShareComposer, shareComposerPage, shareComposerPath } from "./share-composer.js";
+import { localeFromCookie, supportedLocale } from "./locale.js";
+import { translateError } from "./web/messages.js";
 import { syncVectorIndex } from "./vector-index.js";
 import previewPage from "./local-preview.html";
 import appIcon192 from "../assets/app-icons/icon-192.png";
@@ -42,7 +44,6 @@ const webAppManifest = {
   id: "/",
   name: "MitamaPokke",
   short_name: "MitamaPokke",
-  lang: "ja",
   start_url: "/",
   scope: "/",
   display: "standalone",
@@ -265,11 +266,11 @@ function authorizedHttpApi(request, env, url) {
 }
 
 // 画面に認証情報を埋め込まず、外部ページからの埋め込みも拒否する。
-function serveWebUi(env, url, requireToken, accessMode = false) {
+function serveWebUi(env, url, requireToken, accessMode = false, locale = "en") {
   const nonce = crypto.randomUUID();
   // LANのログイン省略に対応したスクリプトを別URLで読み込む。
   const scriptUrl = localHttpPreviewEnabled(env, url) ? "/ui.js?local-preview=1" : "/ui.js";
-  const html = previewPage.replace("LOCAL_SCRIPT_NONCE", nonce)
+  const html = previewPage.replace("WEB_UI_LOCALE", locale).replace("LOCAL_SCRIPT_NONCE", nonce)
     .replace("WEB_UI_SCRIPT_URL", scriptUrl)
     .replace("LOCAL_SEMANTIC_ENABLED", String(semanticEnabled(env)))
     .replace("WEB_UI_UPLOAD_LIMIT", String(webUploadLimit(env) ?? ""))
@@ -559,6 +560,9 @@ export default {
 
   async fetch(request, env, context) {
     const url = new URL(request.url);
+    const locale = localeFromCookie(request.headers.get("cookie") ?? "");
+    const shortcutLocale = url.pathname === "/api/share/iphone" && request.method === "POST"
+      ? supportedLocale(request.headers.get("X-Mitamapokke-Locale")) : undefined;
     try {
       const id = url.pathname.slice("/files/".length);
       if ((request.method === "GET" || (request.method === "HEAD" && url.searchParams.get("preview") === "1"))
@@ -581,7 +585,7 @@ export default {
       const webAvailable = accessMode || localPreviewEnabled(env, url) || webUiEnabled(env, url);
       const shareAvailable = url.protocol === "https:" || url.hostname === "127.0.0.1";
       if (request.method === "GET" && url.pathname === "/manifest.webmanifest" && webAvailable) {
-        const manifest = shareAvailable ? { ...webAppManifest, share_target: webAppShareTarget } : webAppManifest;
+        const manifest = { ...webAppManifest, lang: locale, ...(shareAvailable && { share_target: webAppShareTarget }) };
         return Response.json(manifest, { headers: {
           "content-type": "application/manifest+json; charset=utf-8", "cache-control": "no-cache",
           "x-content-type-options": "nosniff",
@@ -602,10 +606,10 @@ export default {
         if (!opening && request.method !== "POST") return new Response(null, { status: 405, headers: { allow: "GET, POST" } });
         const denied = ownerLogin ? await checkOwnerLoginRequest(request, env, context, url)
           : await checkAccessRequest(request, env, context, url);
-        if (opening) return denied ? shareComposerPage(ownerLogin) : serveWebUi(env, url, false, true);
+        if (opening) return denied ? shareComposerPage(ownerLogin, locale) : serveWebUi(env, url, false, true, locale);
         if (denied) return denied;
         return await handleShareComposer(request, env, url, async (text, ids, labels, format) => {
-          const { note, attachments } = await saveSharedNote(request, env, text, ids, labels, format);
+          const { note, attachments } = await saveSharedNote(request, env, text, ids, labels, format, locale);
           await Promise.all([note, ...attachments].map((object) => scheduleSearchIndex(env, context, object)));
           return note.key;
         });
@@ -613,7 +617,7 @@ export default {
       // Apple端末の共有入口はAccessと登録専用トークンの両方で保護する。
       if (request.method === "POST" && url.pathname === "/api/share/iphone" && accessMode && url.protocol === "https:") {
         if (!context.access || !matchesBearer(request, env.IPHONE_SHARE_INGEST_TOKEN)) {
-          return Response.json({ error: "ミタマポッケに送る認証情報を確認してください。" }, {
+          return Response.json({ error: translateError(shortcutLocale, "ミタマポッケに送る認証情報を確認してください。") }, {
             status: 401, headers: { "cache-control": "no-store" },
           });
         }
@@ -671,9 +675,9 @@ export default {
         } });
       }
       if (request.method === "GET" && url.pathname === "/") {
-        if (accessMode) return serveWebUi(env, url, false, true);
-        if (localPreviewEnabled(env, url)) return serveWebUi(env, url, false);
-        if (webUiEnabled(env, url)) return serveWebUi(env, url, true);
+        if (accessMode) return serveWebUi(env, url, false, true, locale);
+        if (localPreviewEnabled(env, url)) return serveWebUi(env, url, false, false, locale);
+        if (webUiEnabled(env, url)) return serveWebUi(env, url, true, false, locale);
         return new Response("MitamaPokke — 添付ファイル登録の検証環境\n", {
           headers: { "content-type": "text/plain; charset=utf-8" },
         });
@@ -824,8 +828,8 @@ export default {
       }
       return new Response(null, { status: 404 });
     } catch (error) {
-      if (error instanceof RequestError) return Response.json({ error: error.message }, { status: error.status });
-      return Response.json({ error: "原本の処理に失敗しました。" }, { status: 500 });
+      if (error instanceof RequestError) return Response.json({ error: translateError(shortcutLocale, error.message) }, { status: error.status });
+      return Response.json({ error: translateError(shortcutLocale, "原本の処理に失敗しました。") }, { status: 500 });
     }
   },
 };

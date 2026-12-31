@@ -1,3 +1,4 @@
+import { t } from "./messages.js";
 import { webShareReceiptId, webShareResumeKey } from "../share-composer-link.js";
 import { finishReceivedShare, readShare } from "./share-inbox.js";
 
@@ -12,7 +13,7 @@ export function setupShareInbox({ request, onSaved, showStatus, openDraft }) {
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("/share-worker.js").catch(() => {
       if (receivedError === "unavailable") {
-        showStatus("share-inbox-status", "受信機能を準備できませんでした。接続先のHTTPS設定を確認してください。", true);
+        showStatus("share-inbox-status", t("受信機能を準備できませんでした。接続先のHTTPS設定を確認してください。"), true);
       }
     });
   }
@@ -40,7 +41,7 @@ export function setupShareInbox({ request, onSaved, showStatus, openDraft }) {
   // 複数画面からでも同じ共有に対する保存と取り消しを直列に処理する。
   async function finishShare(keep) {
     save.disabled = cancel.disabled = true;
-    showStatus("share-inbox-status", keep ? "保存しています…" : "");
+    showStatus("share-inbox-status", keep ? t("保存しています…") : "");
     const savedItems = [];
     try {
       await finishReceivedShare(id, keep ? async (receipt) => {
@@ -68,8 +69,8 @@ export function setupShareInbox({ request, onSaved, showStatus, openDraft }) {
       text.textContent = "";
       files.replaceChildren();
       const ready = savedItems.every(({ searchStatus }) => searchStatus === "ready");
-      const message = !keep ? "共有された内容を破棄しました。" : ready ? "共有された内容を保存しました。検索できます。"
-        : "共有された内容を保存しました。検索状況は各資料を開いて確認できます。";
+      const message = !keep ? t("共有された内容を破棄しました。") : ready ? t("共有された内容を保存しました。検索できます。")
+        : t("共有された内容を保存しました。検索状況は各資料を開いて確認できます。");
       showStatus("share-inbox-status", message);
     } catch (error) {
       showStatus("share-inbox-status", error.message, true);
@@ -88,14 +89,14 @@ export function setupShareInbox({ request, onSaved, showStatus, openDraft }) {
       panel.focus();
       clearLocation();
       showStatus("share-inbox-status", receivedError === "empty"
-        ? "共有された内容がありません。" : "共有を受け取れませんでした。ミタマポッケを開いてからもう一度共有してください。", true);
+        ? t("共有された内容がありません。") : t("共有を受け取れませんでした。ミタマポッケを開いてからもう一度共有してください。"), true);
       return;
     }
     try {
       const receipt = await readShare(id);
       if (!receipt) {
         clearLocation();
-        throw new Error("この共有はすでに処理済みか、有効期限が切れています。");
+        throw new Error(t("この共有はすでに処理済みか、有効期限が切れています。"));
       }
       if (openDraft) {
         openDraft(receipt, pending?.id === id ? pending : undefined, clearLocation);

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { renderVideoThumbnail } from "./video-thumbnail.js";
+import { t } from "./messages.js";
 
 // 動画カードは可視範囲に入ったときだけ静止画を取得する。
 function LibraryVideoThumbnail({ id, url, expiresAt, videoUrl, videoIcon }) {
@@ -30,14 +31,14 @@ export function LibraryCardBody({ item, formatLocation, imageUrl, videoUrl, rend
     <LibraryVideoThumbnail id={item.thumbnailId} url={item.thumbnail} expiresAt={item.thumbnailExpiresAt}
       videoUrl={videoUrl} videoIcon={videoIcon} />
   ) : item.thumbnail && <img className="card-image" src={imageUrl(item.thumbnail)} alt="" loading="lazy" />;
-  const label = !item.excerpt && thumbnail && number === undefined ? item.name + " を開く" : undefined;
+  const label = !item.excerpt && thumbnail && number === undefined ? t("{name} を開く", { name: item.name }) : undefined;
   const text = item.excerpt ? formatLocation(item) + item.excerpt
     : number === undefined ? undefined : item.name;
   const content = (
     <>
       {thumbnail}
       {text ? <span className="card-excerpt">{number === undefined ? "" : number + ". "}{text}</span>
-        : !thumbnail && (note ? "メモを開く" : "資料を開く")}
+        : !thumbnail && (note ? t("メモを開く") : t("資料を開く"))}
     </>
   );
   return <div><h3>{renderOpen(content, label)}</h3></div>;
@@ -45,8 +46,8 @@ export function LibraryCardBody({ item, formatLocation, imageUrl, videoUrl, rend
 
 // 検索で一致したページや発言の時刻を抜粋に添える。
 export function matchLocation(match) {
-  if (match.matchType) return `${match.startSeconds}〜${match.endSeconds}秒　`;
-  if (match.location?.page) return `PDF ${match.location.page}ページ　`;
-  if (match.location?.sheetName) return `${match.location.sheetName} シート ${match.location.cellRange}　`;
+  if (match.matchType) return t("{start}〜{end}秒　", { start: match.startSeconds, end: match.endSeconds });
+  if (match.location?.page) return t("PDF {page}ページ　", { page: match.location.page });
+  if (match.location?.sheetName) return t("{name} シート {range}　", { name: match.location.sheetName, range: match.location.cellRange });
   return "";
 }

@@ -1,6 +1,8 @@
 import { readBounded, RequestError } from "./originals.js";
 import { webOAuthProviders } from "./web-oauth-providers.js";
 import { authenticationPage } from "./auth-page.js";
+import { localeFromCookie } from "./locale.js";
+import { translate } from "./web/messages.js";
 import { DOCUMENT_ID, DOCUMENT_LINK_KEY } from "./document-link.js";
 import { shareComposerPath, webShareReceiptId, webShareResumeKey } from "./share-composer-link.js";
 
@@ -13,7 +15,8 @@ const hex64 = /^[a-f0-9]{64}$/;
 const loginPattern = /^[a-zA-Z0-9_.@-]{1,64}$/;
 
 // Cloudflare FreeのCPU枠を使わず、ブラウザーのWeb Cryptoでパスワードを導出する。
-const credentialScript = `
+function credentialScript(locale) {
+  return `
 const form = document.querySelector("[data-salt]");
 const password = form.querySelector("#password");
 const confirmation = form.querySelector("#password-confirm");
@@ -23,7 +26,7 @@ form.addEventListener("submit", async (event) => {
   event.preventDefault();
   if (button.disabled) return;
   if (confirmation && password.value !== confirmation.value) {
-    status.textContent = "パスワードが一致しません。";
+    status.textContent = ${JSON.stringify(translate(locale, "パスワードが一致しません。"))};
     confirmation.focus();
     return;
   }
@@ -39,10 +42,11 @@ form.addEventListener("submit", async (event) => {
     if (confirmation) confirmation.value = "";
     form.submit();
   } catch {
-    status.textContent = "パスワードを処理できませんでした。もう一度お試しください。";
+    status.textContent = ${JSON.stringify(translate(locale, "パスワードを処理できませんでした。もう一度お試しください。"))};
     button.disabled = false;
   }
 });`;
+}
 
 // 経路単位のAccess設定を導入した環境でログイン方式の選択を有効にする。
 export function usesOwnerLogin(env) {
@@ -53,6 +57,7 @@ export function usesOwnerLogin(env) {
 export async function checkOwnerLoginRequest(request, env, context, url) {
   if (url.protocol !== "https:" || !hex64.test(env.WEB_AUTH_SECRET ?? "")) return empty(404);
   const route = url.pathname;
+  const locale = localeFromCookie(request.headers.get("cookie") ?? "");
   if (route === "/logout") return logout(request, url);
   const owner = await env.DB.prepare(`
     SELECT email, auth_method, login_id, password_salt, password_digest, auth_generation, oauth_provider, oauth_subject
@@ -70,7 +75,7 @@ export async function checkOwnerLoginRequest(request, env, context, url) {
     if (route === "/setup" && owner) return empty(404);
     const identity = await context.access?.getIdentity();
     const email = identity?.email?.trim().toLowerCase();
-    if (oauth && provider !== "cloudflare") return handleLinkedOAuth(request, env, url, owner, identity, provider, administrator);
+    if (oauth && provider !== "cloudflare") return handleLinkedOAuth(request, env, url, owner, identity, provider, administrator, locale);
     if (route === "/mcp" && env.MCP_OAUTH_IDPS !== undefined) {
       const denied = checkMcpOwner(env, owner, identity, email, administrator);
       if (denied) return denied;
@@ -78,7 +83,7 @@ export async function checkOwnerLoginRequest(request, env, context, url) {
       if (!email || email !== administrator) {
         return empty(route === "/setup" ? 404 : email ? 403 : 401);
       }
-      if (route === "/setup") return handleSetup(request, env, url, email, providers);
+      if (route === "/setup") return handleSetup(request, env, url, email, providers, locale);
       if (oauth) {
         if (request.method !== "GET") return empty(405);
         if (!owner) return empty(403);
@@ -104,20 +109,20 @@ export async function checkOwnerLoginRequest(request, env, context, url) {
   const authenticated = session?.[1] === owner.auth_generation;
   if (route === "/login") {
     if (authenticated) return redirect(url.searchParams.get("share") === "1" ? shareComposerPath : "/" + linkedQuery);
-    if (owner.auth_method === "password") return handlePasswordLogin(request, env, url, owner);
+    if (owner.auth_method === "password") return handlePasswordLogin(request, env, url, owner, locale);
     const selected = owner.oauth_provider === "cloudflare" ? { key: "cloudflare", label: "Cloudflare" }
       : providers.find(({ key }) => key === owner.oauth_provider);
     if (!selected) {
-      return authenticationPage("ログイン方法を確認してください", "<p>選択したログイン方法をCloudflare Accessで確認するか、初期設定をリセットしてください。</p>", { status: 403 });
+      return authenticationPage("ログイン方法を確認してください", `<p>${translate(locale, "選択したログイン方法をCloudflare Accessで確認するか、初期設定をリセットしてください。")}</p>`, { status: 403, locale });
     }
-    return handleOAuthLogin(request, env, url, owner, selected);
+    return handleOAuthLogin(request, env, url, owner, selected, locale);
   }
   if (!authenticated) return home ? redirect("/login" + linkedQuery) : empty(401);
   return mutation && origin !== url.origin ? empty(403) : null;
 }
 
 // 同一オリジンからの明示的な操作でだけOAuthログインを開始する。
-async function handleOAuthLogin(request, env, url, owner, selected) {
+async function handleOAuthLogin(request, env, url, owner, selected, locale) {
   const share = url.searchParams.get("share") === "1";
   if (request.method === "POST") {
     if (request.headers.get("origin") !== url.origin) return empty(403);
@@ -127,12 +132,12 @@ async function handleOAuthLogin(request, env, url, owner, selected) {
   if (request.method !== "GET") return empty(405);
   if (url.searchParams.get("oauth") === "1"
       && (await readTicket(request, env, loginIntentName))?.[1] === owner.auth_generation) {
-    return oauthNavigationPage(selected);
+    return oauthNavigationPage(locale, selected);
   }
   return authenticationPage("MitamaPokkeにログイン", `
     <form class="auth-form" method="post" action="${share ? "/login?share=1" : "/login"}">
-      ${oauthButton(selected.key, `${selected.label}でログイン`)}
-    </form>`, { script: rememberLinkedDocument(url) });
+      ${oauthButton(selected.key, translate(locale, "{provider}でログイン", { provider: selected.label }))}
+    </form>`, { script: rememberLinkedDocument(url), locale });
 }
 
 // 認証画面を経由しても、資料や端末内の共有を同じブラウザータブで開く。
@@ -170,7 +175,7 @@ function checkMcpOwner(env, owner, identity, email, administrator) {
 }
 
 // コードを確認した後だけ、方式を選ぶフォームに進める。
-async function handleSetup(request, env, url, email, providers) {
+async function handleSetup(request, env, url, email, providers, locale) {
   const state = await env.DB.prepare("SELECT reset_digest FROM instance_setup WHERE singleton = 1").first();
   if (!state) return empty(404);
   const reset = state.reset_digest;
@@ -178,31 +183,31 @@ async function handleSetup(request, env, url, email, providers) {
   const administrator = await sign(env, "setup-owner", email);
   const salt = ticket?.[1] === reset && ticket[4] === administrator ? ticket[2] : null;
   if (request.method === "GET") {
-    if (!salt) return codePage();
+    if (!salt) return codePage(locale);
     const selected = providers.find(({ key }) => key === ticket[3]);
-    if (url.searchParams.get("oauth") === "1" && selected) return oauthNavigationPage(selected);
-    return choicePage(salt, providers);
+    if (url.searchParams.get("oauth") === "1" && selected) return oauthNavigationPage(locale, selected);
+    return choicePage(locale, salt, providers);
   }
   if (request.method !== "POST") return empty(405);
   const form = await readForm(request, url);
   if (form.has("code")) {
     const code = form.get("code").trim();
     const expected = reset ?? env.INITIAL_SETUP_CODE;
-    if (!hex64.test(code) || !hex64.test(expected ?? "")) return codePage(true);
+    if (!hex64.test(code) || !hex64.test(expected ?? "")) return codePage(locale, true);
     const received = reset === null ? code : new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(code))).toHex();
-    if (!crypto.subtle.timingSafeEqual(encoder.encode(received), encoder.encode(expected))) return codePage(true);
+    if (!crypto.subtle.timingSafeEqual(encoder.encode(received), encoder.encode(expected))) return codePage(locale, true);
     return redirect("/setup", await issueTicket(env, ticketName, 900, reset, randomHex(16), null, administrator));
   }
-  if (!salt) return codePage(true);
+  if (!salt) return codePage(locale, true);
   const method = form.get("method");
   if (providers.some(({ key }) => key === method)) {
     return redirect("/setup?oauth=1", await issueTicket(env, ticketName, 900, reset, salt, method, administrator));
   }
-  if (method !== "cloudflare" && method !== "password") return choicePage(salt, providers, "ログイン方法を選んでください。");
+  if (method !== "cloudflare" && method !== "password") return choicePage(locale, salt, providers, "ログイン方法を選んでください。");
   const id = method === "password" ? form.get("login_id")?.trim() : null;
   const verifier = form.get("verifier");
   if (method === "password" && (!loginPattern.test(id ?? "") || !hex64.test(verifier ?? ""))) {
-    return choicePage(salt, providers, "IDとパスワードを確認してください。");
+    return choicePage(locale, salt, providers, "IDとパスワードを確認してください。");
   }
 
   const passwordSalt = method === "password" ? salt : null;
@@ -211,7 +216,7 @@ async function handleSetup(request, env, url, email, providers) {
 }
 
 // Accessが検証した連携先を、初期設定のチケットまたは登録済みのIDと照合する。
-async function handleLinkedOAuth(request, env, url, owner, identity, provider, administrator) {
+async function handleLinkedOAuth(request, env, url, owner, identity, provider, administrator, locale) {
   const email = identity?.email?.trim().toLowerCase();
   const subject = identity?.user_uuid;
   if (!email || typeof subject !== "string" || !subject || identity.service_token_status || !administrator) return empty(401);
@@ -244,9 +249,9 @@ async function handleLinkedOAuth(request, env, url, owner, identity, provider, a
     const page = authenticationPage("ログイン先を確認", `
       <p class="auth-account-hint">${escapeHtml(email)}</p>
       <form class="auth-form" method="post" action="/auth/${provider}">
-        <button class="primary">このアカウントを登録</button>
+        <button class="primary">${translate(locale, "このアカウントを登録")}</button>
       </form>
-      <p class="auth-account-hint"><a href="/setup">ログイン方法を選び直す</a></p>`);
+      <p class="auth-account-hint"><a href="/setup">${translate(locale, "ログイン方法を選び直す")}</a></p>`, { locale });
     page.headers.append("set-cookie", verified);
     return page;
   }
@@ -275,9 +280,9 @@ function escapeHtml(value) {
 }
 
 // Workerの秘密鍵で検証値を照合し、試行回数を送信元単位で制限する。
-async function handlePasswordLogin(request, env, url, owner) {
+async function handlePasswordLogin(request, env, url, owner, locale) {
   const share = url.searchParams.get("share") === "1";
-  if (request.method === "GET") return loginPage(owner.password_salt, "", 200, rememberLinkedDocument(url), share);
+  if (request.method === "GET") return loginPage(locale, owner.password_salt, "", 200, rememberLinkedDocument(url), share);
   if (request.method !== "POST") return empty(405);
   const form = await readForm(request, url);
   const source = await sign(env, "login-source", request.headers.get("cf-connecting-ip") ?? "unknown");
@@ -289,12 +294,12 @@ async function handlePasswordLogin(request, env, url, owner) {
       ON CONFLICT (source) DO UPDATE SET count = min(count + 1, 6) RETURNING count
     `).bind(source, window),
   ]);
-  if (attempt.results[0].count > 5) return loginPage(owner.password_salt, "しばらく待ってからログインしてください。", 429, "", share);
+  if (attempt.results[0].count > 5) return loginPage(locale, owner.password_salt, "しばらく待ってからログインしてください。", 429, "", share);
   const id = form.get("login_id")?.trim();
   const verifier = form.get("verifier");
   const matches = loginPattern.test(id ?? "") && hex64.test(verifier ?? "") && hex64.test(owner.password_digest ?? "")
     && await verify(env, "password", JSON.stringify([id, owner.password_salt, verifier]), owner.password_digest);
-  if (!matches || id !== owner.login_id) return loginPage(owner.password_salt, "IDまたはパスワードを確認してください。", 401, "", share);
+  if (!matches || id !== owner.login_id) return loginPage(locale, owner.password_salt, "IDまたはパスワードを確認してください。", 401, "", share);
   await env.DB.prepare("DELETE FROM owner_login_attempts WHERE source = ? AND window = ?").bind(source, window).run();
   return finishLogin(env, owner.auth_generation, undefined, share);
 }
@@ -380,41 +385,43 @@ function empty(status) {
 }
 
 // 初期設定コードを受け取る画面を返す。
-function codePage(invalid = false) {
+function codePage(locale, invalid = false) {
   return authenticationPage("MitamaPokkeの初期設定", `
     <form class="auth-form" method="post" action="/setup">
-      <label for="code">初期設定コード</label>
+      <label for="code">${translate(locale, "初期設定コード")}</label>
       <input id="code" name="code" type="password" autocomplete="off" maxlength="64" required>
-      <button class="primary">次へ</button>
-    </form>`, { error: invalid ? "初期設定コードを確認してください。" : "", status: invalid ? 403 : 200 });
+      <button class="primary">${translate(locale, "次へ")}</button>
+    </form>`, { locale, error: invalid ? "初期設定コードを確認してください。" : "", status: invalid ? 403 : 200 });
 }
 
 // 登録済みのOAuthと専用ID・パスワードを、同じ画面から選べるようにする。
-function choicePage(salt, providers, error = "") {
+function choicePage(locale, salt, providers, error = "") {
   return authenticationPage("ログイン方法を選ぶ", `
     <form class="auth-form" method="post" action="/setup">
-      ${oauthButton("cloudflare", "Cloudflareアカウントでログイン（OAuth）")}
-      ${providers.map(({ key, label }) => oauthButton(key, `${label}でログイン`)).join("")}
+      ${oauthButton("cloudflare", translate(locale, "Cloudflareアカウントでログイン（OAuth）"))}
+      ${providers.map(({ key, label }) => oauthButton(key, translate(locale, "{provider}でログイン", { provider: label }))).join("")}
     </form>
     <section class="auth-method" aria-labelledby="password-title">
-      <h2 id="password-title">IDとパスワードを登録</h2>
-      ${passwordForm("/setup", salt, true)}
+      <h2 id="password-title">${translate(locale, "IDとパスワードを登録")}</h2>
+      ${passwordForm(locale, "/setup", salt, true)}
     </section>
     <section class="auth-method auth-provider-guide" aria-labelledby="provider-guide-title">
-      <h2 id="provider-guide-title">対応する認証プロバイダー</h2>
+      <h2 id="provider-guide-title">${translate(locale, "対応する認証プロバイダー")}</h2>
       <ul class="auth-provider-list">
         <li>Cloudflare</li>
         ${webOAuthProviders.map(({ label }) => `<li>${label}</li>`).join("")}
       </ul>
-      <p>Cloudflare以外のログイン方法は、次の手順で追加できます。</p>
+      <p>${translate(locale, "Cloudflare以外のログイン方法は、次の手順で追加できます。")}</p>
       <ol>
-        <li>使いたいサービスでOAuthアプリを登録します。</li>
-        <li>Cloudflare Zero Trustの「Integrations → Identity providers」に追加します。</li>
-        <li>デプロイ時と同じフォルダーで <code>npm run setup:cloudflare</code> を再実行します。</li>
+        <li>${translate(locale, "使いたいサービスでOAuthアプリを登録します。")}</li>
+        <li>${translate(locale, "Cloudflare Zero Trustの「Integrations → Identity providers」に追加します。")}</li>
+        <li>${translate(locale, "デプロイ時と同じフォルダーで {command} を再実行します。", {
+          command: locale === "ja" ? "<code>npm run setup:cloudflare-ja</code>" : "<code>npm run setup:cloudflare</code>",
+        })}</li>
       </ol>
-      <p>登録したプロバイダーのログインボタンが、この画面に追加されます。</p>
-      <p><a href="https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/">Cloudflareの設定ガイド</a></p>
-    </section>`, { error, status: error ? 400 : 200, script: credentialScript });
+      <p>${translate(locale, "登録したプロバイダーのログインボタンが、この画面に追加されます。")}</p>
+      <p><a href="https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/">${translate(locale, "Cloudflareの設定ガイド")}</a></p>
+    </section>`, { locale, error, status: error ? 400 : 200, script: credentialScript(locale) });
 }
 
 // ロゴは装飾とし、ボタンの名前は画面に表示する文字を使う。
@@ -426,32 +433,32 @@ function oauthButton(key, label) {
 }
 
 // フォーム送信の転送先を同一オリジンに保ち、次のページから認証先へ移動する。
-function oauthNavigationPage({ key, label }) {
+function oauthNavigationPage(locale, { key, label }) {
   const path = "/auth/" + key;
   return authenticationPage("ログイン画面を開いています", `
-    <p class="auth-account-hint"><a href="${path}">${label}のログイン画面を開く</a></p>`, {
-    script: `window.location.replace(${JSON.stringify(path)});`,
+    <p class="auth-account-hint"><a href="${path}">${translate(locale, "{provider}のログイン画面を開く", { provider: label })}</a></p>`, {
+    locale, script: `window.location.replace(${JSON.stringify(path)});`,
   });
 }
 
 // 専用ID・パスワードのログイン画面を返す。
-function loginPage(salt, error = "", status = 200, linkedDocument = "", share = false) {
-  return authenticationPage("MitamaPokkeにログイン", passwordForm(share ? "/login?share=1" : "/login", salt, false), {
-    error, status, script: linkedDocument + "\n" + credentialScript,
+function loginPage(locale, salt, error = "", status = 200, linkedDocument = "", share = false) {
+  return authenticationPage("MitamaPokkeにログイン", passwordForm(locale, share ? "/login?share=1" : "/login", salt, false), {
+    locale, error, status, script: linkedDocument + "\n" + credentialScript(locale),
   });
 }
 
 // パスワード欄にはnameを付けず、平文を送信しない。
-function passwordForm(path, salt, register) {
+function passwordForm(locale, path, salt, register) {
   return `<form class="auth-form" method="post" action="${path}" data-salt="${salt}">
     ${register ? '<input type="hidden" name="method" value="password">' : ""}
     <label for="login-id">ID</label>
     <input id="login-id" name="login_id" autocomplete="username" maxlength="64" required>
-    <label for="password">パスワード${register ? "（15文字以上）" : ""}</label>
+    <label for="password">${translate(locale, register ? "パスワード（15文字以上）" : "パスワード")}</label>
     <input id="password" type="password" ${register ? 'minlength="15"' : ""} maxlength="256" autocomplete="${register ? "new-password" : "current-password"}" required>
-    ${register ? '<label for="password-confirm">パスワードを再入力</label><input id="password-confirm" type="password" maxlength="256" autocomplete="new-password" required>' : ""}
+    ${register ? `<label for="password-confirm">${translate(locale, "パスワードを再入力")}</label><input id="password-confirm" type="password" maxlength="256" autocomplete="new-password" required>` : ""}
     <input type="hidden" name="verifier">
     <p role="status"></p>
-    <button class="primary">${register ? "登録してログイン" : "ログイン"}</button>
+    <button class="primary">${translate(locale, register ? "登録してログイン" : "ログイン")}</button>
   </form>`;
 }
