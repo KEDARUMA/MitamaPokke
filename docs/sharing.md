@@ -4,7 +4,7 @@ URLや文章はメモとして保存します。写真・PDFなどは共有元�
 
 ## 新しくcloneした場合
 
-[Cloudflareのセットアップ](../README-ja.md#自分のcloudflareアカウントにデプロイする)を自分のアカウントで実行し、表示された自分の公開URLを使います。Windows・AndroidのWebアプリは、そのURLからインストールすると、同じ環境に共有内容を保存します。Mac・iPhoneのショートカットは、自分の環境で `npm run setup:cloudflare -- --iphone-share` を実行して生成します。他の利用者の `.shortcut` や `.wrangler/cloudflare-setup/` は流用しないでください。
+[CloudflareのセットアップCLI](technical-guide-ja.md#セットアップcliでデプロイ)を自分のアカウントで実行し、表示された自分の公開URLを使います。Windows・AndroidのWebアプリは、そのURLからインストールすると、同じ環境に共有内容を保存します。Mac・iPhoneのショートカットは、自分の環境で `npm run setup:cloudflare -- --iphone-share` を実行して生成します。他の利用者の `.shortcut` や `.wrangler/cloudflare-setup/` は流用しないでください。
 
 ## 端末ごとのブラウザーと共有方法
 
