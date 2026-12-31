@@ -69,11 +69,13 @@ export async function listLibrary(env, params, url) {
   const offset = Number(params.get("offset") ?? "0");
   const trash = params.get("view") === "trash";
   const filter = params.get("label") || null;
+  const includeDescendants = params.get("includeDescendants") === "1";
   if (!Object.hasOwn(SORT_FIELDS, sort) || !["asc", "desc"].includes(direction)
       || !Number.isSafeInteger(offset) || offset < 0 || (filter && filter.length > 100)) {
     throw new RequestError(400, "一覧の並べ替えや絞り込みの条件を確認してください。");
   }
   const labelOrder = sort === "label" ? "(json_array_length(document.labels) = 0) ASC, " : "";
+  const pinOrder = trash ? "" : "item.pinned_at DESC, ";
   const [items, labels] = await env.DB.batch([
     env.DB.prepare(`
       SELECT document.*, thumb.id AS thumbnailId, thumb.file_name AS thumbnailName, thumb.mime_type AS thumbnailMime,
@@ -86,11 +88,16 @@ export async function listLibrary(env, params, url) {
       LEFT JOIN keep_notes AS keep ON keep.id = item.id AND NOT EXISTS (
         SELECT 1 FROM note_edits WHERE original_id = item.id
       )
-      WHERE (document.trashedAt IS NOT NULL) = ?
-        AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(document.labels) WHERE value = ?))
-      ORDER BY ${labelOrder}${SORT_FIELDS[sort]} ${direction.toUpperCase()}, document.id
-      LIMIT ? OFFSET ?
-    `).bind(Number(trash), filter, filter, PAGE_SIZE + 1, offset),
+      WHERE (document.trashedAt IS NOT NULL) = ?1
+        AND (?2 IS NULL OR EXISTS (
+          SELECT 1 FROM json_each(document.labels) WHERE value = ?2 OR (
+            ?3 AND substr(value, 1, length(?2) + 1) = (?2 || '/')
+            AND instr(value, '//') = 0 AND substr(value, -1) <> '/'
+          )
+        ))
+      ORDER BY ${pinOrder}${labelOrder}${SORT_FIELDS[sort]} ${direction.toUpperCase()}, document.id
+      LIMIT ?4 OFFSET ?5
+    `).bind(Number(trash), filter, Number(includeDescendants), PAGE_SIZE + 1, offset),
     env.DB.prepare(`
       SELECT DISTINCT label.value AS name
       FROM library_documents AS document, json_each(document.labels) AS label
@@ -158,7 +165,7 @@ export async function setLibraryTrash(env, id, trashed) {
   return row.trashedAt;
 }
 
-// ラベルの保存とゴミ箱の操作は独立させ、同時操作で上書きしない。
+// ピン留め、ラベル、ゴミ箱の状態は独立して更新する。
 export async function updateLibraryItem(request, env, id) {
   let changes;
   const body = await readBounded(request.body, 16 * 1024);
@@ -166,6 +173,21 @@ export async function updateLibraryItem(request, env, id) {
     changes = JSON.parse(new TextDecoder().decode(body));
   } catch {
     throw new RequestError(400, "変更内容を読み取れませんでした。");
+  }
+  if (Object.hasOwn(changes ?? {}, "pinned")) {
+    if (typeof changes.pinned !== "boolean" || Object.keys(changes).length !== 1) {
+      throw new RequestError(400, "ピン留めの変更を一件ずつ指定してください。");
+    }
+    const row = await env.DB.prepare(`
+      UPDATE library_items
+      SET pinned_at = CASE WHEN ? THEN coalesce(pinned_at, ?) END
+      WHERE id = ? AND trashed_at IS NULL AND id IN (
+        SELECT id FROM current_library_documents WHERE mimeType IN ('text/plain', 'text/markdown', 'text/html')
+      )
+      RETURNING pinned_at AS pinnedAt
+    `).bind(Number(changes.pinned), Date.now(), id).first();
+    if (!row) throw new RequestError(404, "ピン留めできるメモが見つかりません。");
+    return { id, metadataChanged: false, pinnedAt: row.pinnedAt };
   }
   if (typeof changes?.trashed === "boolean" && changes.label === undefined) {
     await setLibraryTrash(env, id, changes.trashed);

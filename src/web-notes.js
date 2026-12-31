@@ -289,7 +289,11 @@ export async function loadWebNote(env, url, id) {
   const [[edits, documents], results] = await Promise.all([
     env.DB.batch([
       env.DB.prepare("SELECT version, format, body, size, updated_at AS updatedAt FROM note_edits WHERE original_id = ?").bind(id),
-      env.DB.prepare("SELECT labels, trashedAt FROM library_documents WHERE id = ?").bind(id),
+      env.DB.prepare(`
+        SELECT document.labels, document.trashedAt, item.pinned_at AS pinnedAt
+        FROM library_documents AS document JOIN library_items AS item ON item.id = document.id
+        WHERE document.id = ?
+      `).bind(id),
     ]),
     noteAttachments(env, id),
   ]);
@@ -325,7 +329,7 @@ export async function loadWebNote(env, url, id) {
     format, nodes, attachments, labels: JSON.parse(document?.labels ?? "[]"),
     ...(format !== "text" ? { source: content } : {}),
     ...(preserveLayout ? { preserveLayout: true } : {}),
-    trashedAt: document?.trashedAt ?? null, version: edit?.version ?? null,
+    trashedAt: document?.trashedAt ?? null, pinnedAt: document?.pinnedAt ?? null, version: edit?.version ?? null,
     editable: byteSize(content) <= MAX_EDIT_BYTES,
     updatedAt: edit?.updatedAt ?? object.uploaded.getTime(),
     size: (edit?.size ?? object.size) + attachments.reduce((sum, file) => sum + file.size, 0),

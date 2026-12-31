@@ -134,6 +134,8 @@ function IconDefinitions() {
       <symbol id="icon-checklist" viewBox="0 0 24 24"><path d="m3 6 2 2 3-4m3 3h9m-9 10h9" /><rect x="3" y="14" width="5" height="5" rx=".7" /></symbol>
       <symbol id="icon-quote" viewBox="0 0 24 24"><path d="M10 7H5v5h5v-2c0 4-2 6-4 7M19 7h-5v5h5v-2c0 4-2 6-4 7" /></symbol>
       <symbol id="icon-link" viewBox="0 0 24 24"><path d="m10 8 2-2a4 4 0 0 1 6 6l-2 2m-2 2-2 2a4 4 0 0 1-6-6l2-2m1 5 6-6" /></symbol>
+      <symbol id="icon-pin" viewBox="0 0 24 24"><path d="m16 3 5 5-3 1-3 3v4l-2 2-7-7 2-2h4l3-3 1-3ZM10 14l-6 6" /></symbol>
+      <symbol id="icon-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2" /><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" /></symbol>
       <symbol id="icon-code" viewBox="0 0 24 24"><path d="m8 7-5 5 5 5m8-10 5 5-5 5m-3-12-2 14" /></symbol>
       <symbol id="icon-code-block" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="1.5" /><path d="m9 9-3 3 3 3m6-6 3 3-3 3m-2-7-2 8" /></symbol>
       <symbol id="icon-table" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="1" /><path d="M4 10h16M4 14h16M10 5v14m5-14v14" /></symbol>
@@ -469,6 +471,14 @@ function NoteDialog() {
           <button type="button" className="icon-button" id="note-parent"
             aria-label="参照元のメモ" title="参照元のメモ" aria-haspopup="dialog" hidden>
             <ButtonIcon name="notes" />
+          </button>
+          <button type="button" className="icon-button" id="note-pin" aria-label="ピン留め"
+            title="ピン留め" aria-pressed={false} hidden>
+            <ButtonIcon name="pin" />
+          </button>
+          <button type="button" className="icon-button" id="note-copy-content" aria-label="コンテンツコピー"
+            title="コンテンツコピー" hidden>
+            <ButtonIcon name="copy" />
           </button>
           <button type="button" className="icon-button" id="note-copy-link"
             aria-label="リンクをコピー" title="リンクをコピー" hidden>

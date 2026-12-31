@@ -710,9 +710,9 @@ export default {
       const libraryRoute = /^\/api\/library\/([a-f0-9]{32}|[a-f0-9]{64})$/.exec(url.pathname);
       if (libraryRoute && request.method === "PATCH") {
         if (!httpAuthorized) return new Response(null, { status: 401 });
-        const { id, metadataChanged } = await updateLibraryItem(request, env, libraryRoute[1]);
-        if (metadataChanged) await scheduleSearchIndex(env, context, await requireOriginal(env, id));
-        return Response.json({ id });
+        const { metadataChanged, ...result } = await updateLibraryItem(request, env, libraryRoute[1]);
+        if (metadataChanged) await scheduleSearchIndex(env, context, await requireOriginal(env, result.id));
+        return Response.json(result);
       }
       if (request.method === "POST" && url.pathname === "/api/notes") {
         if (!httpAuthorized) return new Response(null, { status: 401 });

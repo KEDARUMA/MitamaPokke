@@ -173,7 +173,7 @@ export function startWorkspace() {
     target.dataset.error = String(error);
   }
 
-  const libraryView = { trash: false, label: "", offset: null, sequence: 0 };
+  const libraryView = { trash: false, label: "", includeDescendants: false, offset: null, sequence: 0 };
   let librarySync;
   let activeDocument;
   let activeDocumentDetails;
@@ -194,6 +194,8 @@ export function startWorkspace() {
   const menuCopyLink = element("document-copy-link");
   const noteInformation = element("note-information");
   const noteParent = element("note-parent");
+  const notePin = element("note-pin");
+  const noteCopyContent = element("note-copy-content");
   const noteCopyLink = element("note-copy-link");
   const noteDownload = element("note-download");
   const noteTrash = element("note-trash");
@@ -252,7 +254,7 @@ export function startWorkspace() {
   }
 
   // 選んだ表示範囲と並べ替えを維持し、遅い応答で画面を巻き戻さない。
-  async function refreshLibrary(append = false, background = false) {
+  async function refreshLibrary(append = false, background = false, fromEditor = false) {
     if (!append && !background) displayedRevision = undefined;
     const sequence = ++libraryView.sequence;
     const list = element("library-items");
@@ -272,6 +274,7 @@ export function startWorkspace() {
       const params = new URLSearchParams({
         view: libraryView.trash ? "trash" : "all",
         label: libraryView.label,
+        includeDescendants: libraryView.includeDescendants ? "1" : "0",
         sort: element("library-sort").value,
         direction: element("library-direction").value,
         offset: append ? libraryView.offset : 0,
@@ -286,8 +289,9 @@ export function startWorkspace() {
         items.push(...page.items);
         offset = page.nextOffset;
       }
-      if (background && (element("library-browser").hidden || !canRefreshResults())) return false;
-      renderLabelNavigation(element("library-labels"), labels, libraryView.label, (label) => openLibrary(false, label));
+      if (background && (element("library-browser").hidden || (!fromEditor && !canRefreshResults()))) return false;
+      renderLabelNavigation(element("library-labels"), labels, libraryView.label,
+        (label, includeDescendants) => openLibrary(false, label, includeDescendants));
       libraryItems = append ? [...libraryItems, ...items] : items;
       renderCards(list, libraryItems);
       libraryView.offset = offset;
@@ -304,12 +308,13 @@ export function startWorkspace() {
   }
 
   // 検索から戻る際も、選んでいたラベルまたはゴミ箱を開く。
-  function openLibrary(trash = false, label = "") {
+  function openLibrary(trash = false, label = "", includeDescendants = false) {
     searchSequence += 1;
     searchParameters = undefined;
     searchMatches = [];
     libraryView.trash = trash;
     libraryView.label = label;
+    libraryView.includeDescendants = includeDescendants;
     element("library-title").textContent = trash ? "ゴミ箱" : label || "すべての資料";
     element("library-all").setAttribute("aria-current", !trash && !label ? "page" : "false");
     element("library-trash").setAttribute("aria-current", trash ? "page" : "false");
@@ -486,11 +491,11 @@ export function startWorkspace() {
   }
 
   // HTTPのローカル画面でも、現在のメニューやモーダル内でコピーできるようにする。
-  function copyInCurrentView(url, trigger) {
+  function copyInCurrentView(text, trigger) {
     const field = document.createElement("textarea");
     field.className = "visually-hidden";
     field.readOnly = true;
-    field.value = url;
+    field.value = text;
     const focus = document.activeElement;
     const host = trigger.closest("#document-menu, dialog") ?? element("app");
     host.append(field);
@@ -504,17 +509,16 @@ export function startWorkspace() {
     }
   }
 
-  // 原本の期限付きURLではなく、既存のメモを直接開くURLをコピーする。
-  async function copyNoteLink(id, trigger) {
-    const url = documentLink(location.origin, id);
+  // リンクと本文を同じクリップボード処理でコピーする。
+  async function copyText(text, trigger) {
     if (navigator.clipboard?.writeText) {
       try {
-        await navigator.clipboard.writeText(url);
+        await navigator.clipboard.writeText(text);
         return true;
       } catch {}
     }
     try {
-      return copyInCurrentView(url, trigger);
+      return copyInCurrentView(text, trigger);
     } catch {
       return false;
     }
@@ -912,6 +916,17 @@ export function startWorkspace() {
   }
 
   // メモを開いている間は、保存中を除いて本文とラベルを編集できる。
+  // 本文を描画し直さず、フッターだけにピン留めの状態を反映する。
+  function updateNotePin() {
+    const pinned = noteDraft?.note.pinnedAt != null;
+    const label = pinned ? "ピン留めを解除" : "ピン留め";
+    notePin.setAttribute("aria-pressed", String(pinned));
+    notePin.setAttribute("aria-label", label);
+    notePin.title = label;
+    notePin.disabled = Boolean(noteDraft?.saving);
+    notePin.setAttribute("aria-disabled", String(notePin.disabled || Boolean(noteDraft?.pinning)));
+  }
+
   function updateEditorControls() {
     const file = newDocument?.mode === "file";
     const editing = Boolean(noteDraft) && !file;
@@ -937,7 +952,12 @@ export function startWorkspace() {
     noteParent.hidden = !activeDocumentDetails?.parentNotes?.length;
     noteInformation.hidden = !draft && !activeDocumentDetails;
     noteInformation.disabled = saving;
-    noteCopyLink.hidden = !activeDocumentDetails || !noteDraft?.note || !isNoteItem(activeDocument) || Boolean(activeDocument.trashedAt);
+    const savedNote = Boolean(activeDocumentDetails && noteDraft?.note && isNoteItem(activeDocument) && !activeDocument.trashedAt);
+    notePin.hidden = !savedNote;
+    updateNotePin();
+    noteCopyContent.hidden = !savedNote;
+    noteCopyContent.disabled = saving;
+    noteCopyLink.hidden = !savedNote;
     noteCopyLink.disabled = saving;
     element("document-draft-download").hidden = !draft;
     element("document-draft-download").disabled = saving;
@@ -1036,7 +1056,7 @@ export function startWorkspace() {
 
   // 添付プレビューや確認画面が重なっている間は、開いているメモを差し替えない。
   function canRefreshOpenNote() {
-    return !document.hidden && documentDialog.open && noteDraft && !newDocument && !noteDraft.saving
+    return !document.hidden && documentDialog.open && noteDraft && !newDocument && !noteDraft.saving && !noteDraft.pinning
       && !documentMenuView && document.querySelectorAll("dialog[open]").length === 1;
   }
 
@@ -1044,6 +1064,7 @@ export function startWorkspace() {
   async function refreshOpenNote(revision) {
     if (!canRefreshOpenNote()) return;
     const draft = noteDraft;
+    const pinnedAtOnRequest = draft.note.pinnedAt;
     const { id } = activeDocument;
     if (checkedNote?.draft === draft && checkedNote.revision === revision) return;
     let note;
@@ -1062,6 +1083,10 @@ export function startWorkspace() {
       showStatus("document-status", "別の画面でメモが変更されました。一覧から開き直してください。", true);
       return;
     }
+    if (draft.note.pinnedAt === pinnedAtOnRequest) {
+      draft.note.pinnedAt = note.pinnedAt;
+      updateNotePin();
+    }
     const existingAttachments = draft.note.attachments;
     if (note.version === draft.note.version && note.updatedAt === draft.note.updatedAt
         && formatNoteLabels(note.labels) === formatNoteLabels(draft.note.labels)
@@ -1071,7 +1096,7 @@ export function startWorkspace() {
       showStatus("document-status", "別の画面でメモが更新されました。編集中の内容は保持しています。", true);
       return;
     }
-    draft.note = note;
+    draft.note = { ...note, pinnedAt: draft.note.pinnedAt };
     draft.format = note.format;
     renderNoteBody();
     showStatus("document-status", "メモを更新しました。");
@@ -1974,7 +1999,7 @@ export function startWorkspace() {
     const button = element("search-button");
     if (button.disabled || !params) return false;
     if (!params.query) {
-      openLibrary(libraryView.trash, libraryView.label);
+      openLibrary(libraryView.trash, libraryView.label, libraryView.includeDescendants);
       return false;
     }
     const sequence = ++searchSequence;
@@ -2098,7 +2123,8 @@ export function startWorkspace() {
   importDialog.addEventListener("close", () => element("open-settings").focus());
   element("library-all").addEventListener("click", () => openLibrary());
   element("library-trash").addEventListener("click", () => openLibrary(true));
-  element("library-back").addEventListener("click", () => openLibrary(libraryView.trash, libraryView.label));
+  element("library-back").addEventListener("click", () =>
+    openLibrary(libraryView.trash, libraryView.label, libraryView.includeDescendants));
   element("library-sort").addEventListener("change", refreshSortedView);
   element("library-direction").addEventListener("change", refreshSortedView);
   element("search-mode").addEventListener("change", () => search());
@@ -2158,7 +2184,7 @@ export function startWorkspace() {
   menuCopyLink.addEventListener("click", async () => {
     const view = documentMenuView;
     if (!view || menuCopyLink.hidden) return;
-    const copied = await copyNoteLink(view.item.id, menuCopyLink);
+    const copied = await copyText(documentLink(location.origin, view.item.id), menuCopyLink);
     if (documentMenuView !== view || !documentMenu.matches(":popover-open")) return;
     showStatus("document-menu-status", copied ? "リンクをコピーしました。" : "リンクをコピーできませんでした。", !copied);
     positionDocumentMenu();
@@ -2166,9 +2192,39 @@ export function startWorkspace() {
   noteCopyLink.addEventListener("click", async () => {
     const opening = documentOpening;
     if (noteCopyLink.hidden || !activeDocument) return;
-    const copied = await copyNoteLink(activeDocument.id, noteCopyLink);
+    const copied = await copyText(documentLink(location.origin, activeDocument.id), noteCopyLink);
     if (documentOpening !== opening || !documentDialog.open) return;
     showStatus("document-status", copied ? "リンクをコピーしました。" : "リンクをコピーできませんでした。", !copied);
+  });
+  noteCopyContent.addEventListener("click", async () => {
+    const draft = noteDraft;
+    if (!draft || noteCopyContent.hidden || noteCopyContent.disabled) return;
+    const text = draft.format === "text" ? editorContent("text") : richEditor.convert("text");
+    const copied = await copyText(text, noteCopyContent);
+    if (noteDraft !== draft || !documentDialog.open) return;
+    showStatus("document-status", copied ? "本文をコピーしました。" : "本文をコピーできませんでした。", !copied);
+  });
+  notePin.addEventListener("click", async () => {
+    const draft = noteDraft;
+    if (!draft || draft.pinning || notePin.hidden || notePin.disabled) return;
+    const pinned = draft.note.pinnedAt == null;
+    draft.pinning = true;
+    updateNotePin();
+    try {
+      const { pinnedAt } = await request("/api/library/" + activeDocument.id, {
+        method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ pinned }),
+      });
+      draft.note.pinnedAt = pinnedAt;
+      void refreshLibrary(false, true, true);
+      if (noteDraft === draft && documentDialog.open) {
+        showStatus("document-status", pinned ? "メモをピン留めしました。" : "ピン留めを解除しました。");
+      }
+    } catch (error) {
+      if (noteDraft === draft && documentDialog.open) showStatus("document-status", error.message, true);
+    } finally {
+      draft.pinning = false;
+      if (noteDraft === draft) updateNotePin();
+    }
   });
   element("document-draft-download").addEventListener("click", () => {
     if (newDocument?.mode !== "text" || !noteDraft || newDocument.saving) return;

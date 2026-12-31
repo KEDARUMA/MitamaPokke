@@ -530,6 +530,7 @@ export default defineConfig({
   state.ownerOAuthLinkingDeployed = true;
   state.backgroundImportsDeployed = true;
   state.libraryRevisionDeployed = true;
+  state.notePinsDeployed = true;
   if (secrets.IPHONE_SHARE_INGEST_TOKEN) state.iphoneSharingDeployed = true;
   state.mcpOAuthCloudflareId = cloudflareId;
   state.webOAuthProviderBindings = providers.map(({ key, id }) => [key, id]);
@@ -929,7 +930,7 @@ try {
   if (!state.host) {
     await provisionData();
     await deployWorker(webProviders, cloudflareProvider.id);
-  } else if (!state.backgroundImportsDeployed || !state.libraryRevisionDeployed || !state.ownerOAuthLinkingDeployed
+  } else if (!state.backgroundImportsDeployed || !state.libraryRevisionDeployed || !state.notePinsDeployed || !state.ownerOAuthLinkingDeployed
       || state.mcpOAuthCloudflareId !== cloudflareProvider.id
       || (options["iphone-share"] && !state.iphoneSharingDeployed)
       || JSON.stringify(state.webOAuthProviderBindings) !== JSON.stringify(currentProviderBindings)) {

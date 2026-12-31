@@ -4,7 +4,7 @@ export function authenticationPage(title, content, { error = "", status = 200, s
   return new Response(`<!doctype html>
 <html lang="ja"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${title} | MitamaPokke</title><link rel="stylesheet" href="/ui.css"></head>
+<title>MITAMA POKKE</title><link rel="stylesheet" href="/ui.css"></head>
 <body class="auth-page">
   <header class="site-header"><div class="header-inner">
     <span class="brand" role="img" aria-label="MitamaPokke">

@@ -1,5 +1,5 @@
 import { Button, Card, Chip } from "@heroui/react";
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { LibraryCardBody } from "./library-card.jsx";
@@ -49,15 +49,77 @@ export function renderLibraryCards(container, items, actions) {
   renderRegion(container, items.map((item) => <LibraryCard key={item.id} item={item} {...actions} />));
 }
 
-// 表示中のラベルをアクセシブルなボタンで示す。
+// 開いたラベルのパスをブラウザーごとに保持する。
+const labelFolderStorage = "mitamapokke:open-label-folders";
+
+// 空の階層を含む既存ラベルは、元の名前のまま一項目として扱う。
+function labelTree(labels) {
+  const roots = new Map();
+  for (const label of labels) {
+    const segments = label.split("/");
+    const names = segments.every(Boolean) ? segments : [label];
+    let nodes = roots;
+    let path = "";
+    for (const name of names) {
+      path = path ? path + "/" + name : name;
+      if (!nodes.has(name)) nodes.set(name, { name, path, children: new Map() });
+      nodes = nodes.get(name).children;
+    }
+  }
+  return roots;
+}
+
+// 矢印だけで開閉し、ラベル名のボタンでは一覧を絞り込む。
+function LabelTree({ nodes, selected, onOpen }) {
+  const [expanded, setExpanded] = useState(() => {
+    try {
+      const paths = JSON.parse(localStorage.getItem(labelFolderStorage));
+      if (Array.isArray(paths)) return new Set(paths.filter((path) => typeof path === "string"));
+    } catch {}
+    return new Set();
+  });
+
+  function toggle(path) {
+    const next = new Set(expanded);
+    if (next.has(path)) next.delete(path);
+    else next.add(path);
+    setExpanded(next);
+    try { localStorage.setItem(labelFolderStorage, JSON.stringify([...next])); } catch {}
+  }
+
+  function renderNodes(level, depth = 0) {
+    return [...level.values()].map(({ name, path, children }) => {
+      const folder = children.size > 0;
+      const open = expanded.has(path);
+      return (
+        <li key={path}>
+          <div className="label-nav-row" data-folder={folder} style={{ "--label-depth": depth }}>
+            {folder && (
+              <Button type="button" variant="ghost" className="label-folder-toggle" aria-expanded={open}
+                aria-label={path + (open ? "を折りたたむ" : "を展開")} onPress={() => toggle(path)}>
+                <span aria-hidden="true">{open ? "▼" : "▶"}</span>
+              </Button>
+            )}
+            <Button type="button" variant="ghost" className="icon-label label-filter" title={path}
+              aria-current={path === selected ? "page" : undefined} onPress={() => onOpen(path, folder)}>
+              {!folder && (
+                <svg className="ui-icon" aria-hidden="true" focusable="false"><use href="#icon-tag" /></svg>
+              )}
+              <span>{name}</span>
+            </Button>
+          </div>
+          {folder && open && <ul>{renderNodes(children, depth + 1)}</ul>}
+        </li>
+      );
+    });
+  }
+
+  return <ul className="label-tree">{renderNodes(nodes)}</ul>;
+}
+
+// 一覧の再取得後も、開閉状態を保つ。
 export function renderLabelNavigation(container, labels, selected, onOpen) {
-  renderRegion(container, labels.map((label) => (
-    <Button key={label} variant="ghost" className="icon-label"
-      aria-current={label === selected ? "page" : undefined} onPress={() => onOpen(label)}>
-      <svg className="ui-icon" aria-hidden="true" focusable="false"><use href="#icon-tag" /></svg>
-      <span>{label}</span>
-    </Button>
-  )));
+  renderRegion(container, <LabelTree nodes={labelTree(labels)} selected={selected} onOpen={onOpen} />);
 }
 
 // 保存済みのエクスポートは同じ履歴から再開する。
