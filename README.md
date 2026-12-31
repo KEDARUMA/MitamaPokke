@@ -1,108 +1,146 @@
-# MitamaPokke
+# MITAMA POKKE
 
-[English](README.en.md)
+[日本語](README-ja.md)
 
-テキストやファイルを登録し、あとからChatGPTで探して使うための個人向けメモ基盤です。Google Keepからの移行と、文書・画像・音声・動画を横断した検索を初期版の目標としています。
+MITAMA POKKE is a personal library for saving notes and files and finding them later in ChatGPT. It supports imports from Google Keep and search across text, documents, images, audio, and video.
 
-## 表示言語
+## Why I built MITAMA POKKE
 
-WebアプリとChatGPTの検索ウィジェットは、初期表示が英語です。日本語、英語、中国語（簡体字）、ヒンディー語、スペイン語を選べます。Webアプリでは「設定 → 表示言語」で選び、同じブラウザーに保存します。ウィジェットは画面上部で選び、ChatGPTがブラウザーへの保存を許可する場合は次回も同じ言語を使います。
+I used Google Keep to collect notes, but four things kept getting in the way. I couldn’t connect it to ChatGPT through MCP with a free personal Google account. Keep accepted only a few kinds of attachments, so I had to store some files elsewhere. A small difference in wording could make a note hard to find with substring search. The limited formatting also made longer notes hard to organize.
 
-セットアップCLIの英語版は `npm run setup:cloudflare`、日本語版は `npm run setup:cloudflare-ja` です。生成するiPhone・Macショートカットは初期設定が英語です。他の言語で生成するには `--iphone-share --shortcut-language ja` のように指定します。指定できる値は `en`、`ja`、`zh-Hans`、`hi`、`es` です。
+I built MITAMA POKKE to solve those problems in one app. I wanted to capture a conversation or a file where I found it, format it as a note, and find it again even when I couldn’t remember the exact words.
 
-- インストール済みのショートカットの言語を変えるには、希望の言語を指定して生成し直し、端末にインストールします。
-- ミタマポッケの共有メモ画面は、Webアプリの「設定 → 表示言語」に従います。初期表示は英語です。
-- 端末の共有メニュー自体は、端末の言語設定に従います。
+## What you can do
 
-## 現在の実装
+- **Save and find notes from ChatGPT.** Connect an MCP client such as ChatGPT and say “Save what we just discussed as a note” or “Search my notes for ideas about my trip.”
+- **Keep your original attachments.** Attach files of any type within the upload size limits. Preview supported images, videos, and audio files in the app.
+- **Search by meaning.** Use semantic search (RAG) to find notes with different wording and search supported images and videos by their content. Try “red flowers” even if the filename never mentions flowers.
+- **Format your notes.** Write in plain text, Markdown, or HTML, with a formatting toolbar for Markdown and HTML.
+- **Install it as an app.** The web app is a PWA. Install it from a compatible browser to launch it like a native app.
+- **Save from your device’s share menu.** Send text, links, photos, and files from apps that support system sharing. Use the installed web app on Windows or Android, or the MITAMA POKKE shortcut on iPhone or Mac. [Device sharing guide](docs/sharing.md)
+- **Run it on your own Cloudflare account.** For personal use, about 3,000 mostly text notes is a planning estimate for staying within the free allowances. Actual usage depends on attachment sizes and how often you search and index content. [Cloudflare pricing and free allowances](https://developers.cloudflare.com/workers/platform/pricing/)
 
-MCPとHTTP APIから登録した原本をR2に保存し、期限付きリンクで取得できます。テキストの索引処理状態をD1に記録し、処理完了後は本文の部分一致で検索できます。検索結果には一致箇所と原本リンクが含まれます。UTF-8とBOM付きUTF-16のテキストを扱います。
+## Display language
 
-ブラウザ用のローカル検証画面で原本登録と本文検索を試せます。個人PlusのChatGPT WebからSecure MCP Tunnel経由で本文を検索し、添付のテキスト・画像・音声・動画・PDF・Excelの原本が一致することを確認しました。Workers AIを有効にした検証環境では、ChatGPTの会話から言い換えでテキストを検索できることも確認しました。画像・音声・動画・PDF・Excelの索引化と、各ノートアプリの書き出しの取り込みにも対応しています。
+The web app, ChatGPT search widget, and generated iPhone and Mac shortcut default to English. They support English, Japanese, Simplified Chinese, Hindi, and Spanish.
 
-## 自分のCloudflareアカウントにデプロイする
+- In the web app, choose a language under **Settings → Language**. The selection is saved in your browser.
+- In the search widget, choose a language above the results. ChatGPT’s storage settings determine whether the widget can remember your selection.
+- For the setup CLI, run `npm run setup:cloudflare` for English or `npm run setup:cloudflare-ja` for Japanese.
+- For the iPhone and Mac shortcut, add `--shortcut-language` when generating it. The supported codes are `en`, `ja`, `zh-Hans`, `hi`, and `es`.
+- To change the language of an installed shortcut, generate it again with your preferred language and install it on your device.
+- The MITAMA POKKE shared note screen uses the web app’s **Settings → Language** selection and defaults to English.
+- The device’s share menu uses the device language settings.
 
-[Cloudflareアカウントを作成](https://dash.cloudflare.com/sign-up)し、メールアドレスの確認とカード登録を済ませます。Node.js 24以上を用意し、cloneしたフォルダーのターミナルで実行します。
+## How it works
+
+Files registered through MCP and the HTTP API are stored in R2 and retrieved through expiring links. D1 tracks indexing status. Text search returns matching passages and links to the originals. The text reader supports UTF-8 and UTF-16 with a byte order mark.
+
+The browser’s local preview supports file registration and search. The [Japanese README](README-ja.md) records validation in ChatGPT with original text, image, audio, video, PDF, and Excel files. Workers AI enables semantic search for related content and paraphrased queries.
+
+## Deploy to your Cloudflare account
+
+### Deploy from your browser
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https%3A%2F%2Fgithub.com%2FKEDARUMA%2FMitamaPokke)
+
+1. Select the button, authorize GitHub and Cloudflare, and choose your own Cloudflare account. If you are new to R2, enable it in Cloudflare. [Get started with R2](https://developers.cloudflare.com/r2/get-started/)
+2. Enter a private 20- to 64-character `INITIAL_SETUP_CODE` in the deployment form. A password manager can generate it. Cloudflare provisions your Worker, D1 database, R2 bucket, and queue, then initializes the database.
+3. Open your Worker URL and enter the same setup code. Register an ID and password to start saving and searching notes and files in your browser.
+
+This deployment uses Workers AI for embeddings and D1 for semantic search. For ChatGPT MCP integration or device shortcuts, use the setup CLI below.
+
+### Deploy with the setup CLI
+
+Create a Cloudflare account, verify your email, and add a payment card. Install Node.js 24 or later and run the following from the cloned repository.
 
 ```sh
 npm ci
-npm run setup:cloudflare-ja
+npm run setup:cloudflare
 ```
 
-1. 「ブラウザーで開きますか？」でEnterを押すと、認証URLが既定のブラウザーで開きます。表示されたコードを入力し、自分のCloudflareアカウントでログインして権限を承認します。ターミナルに戻り、デプロイ先を選びます。このアカウントのメールアドレスがMitamaPokkeの所有者になります。
-2. R2やZero Trust Freeが未設定の場合は、「ブラウザーで開きますか？」でEnterを押してCloudflareの有効化画面を開きます。Cloudflareが求める規約や無料枠を超えた場合の課金条件は本人が確認します。有料プランが必要と表示されたら、ターミナルで `Ctrl+C` を押して終了してください。スクリプトからのプラン変更や決済は行いません。[R2の有効化](https://developers.cloudflare.com/r2/get-started/) · [Zero Trustのセットアップ](https://developers.cloudflare.com/cloudflare-one/setup/)
-3. スクリプトがD1・R2・Vectorize・Workers AIを接続し、データが空の状態でWorkerをデプロイします。初回に `workers.dev` の名前を求められたら、ターミナルで入力します。Webの所有者限定ログインと、MCP・外部APIのManaged OAuthもここで設定します。
-4. 「ブラウザーで開きますか？」でEnterを押して公開URLを開き、同じメールアドレスでCloudflareにログインします。ターミナルに表示された使い切りコードを入力し、今後のWebログイン方法を選びます。Cloudflareアカウントを選ぶとそのまま資料一覧が開きます。専用のIDとパスワードを選ぶと、その場で登録でき、次回から同じ公開URLで使えます。
+1. Press Enter when the setup asks to open the browser. Enter the code shown in the terminal, authorize access to your Cloudflare account, and select a deployment account. The account email becomes the MITAMA POKKE owner.
+2. If R2 or Zero Trust Free needs activation, open the Cloudflare activation page from the prompt and review its terms and usage charges. If Cloudflare requires a paid plan, press Ctrl+C to exit. [Enable R2](https://developers.cloudflare.com/r2/get-started/) · [Set up Zero Trust](https://developers.cloudflare.com/cloudflare-one/setup/)
+3. The script creates and connects the D1, R2, Vectorize, and Workers AI resources, then deploys the Worker. Choose a `workers.dev` name if prompted. Setup configures owner-only web sign-in and Managed OAuth for MCP and the external API.
+4. Open the deployed URL, sign in with the same permitted Cloudflare email, and enter the single-use setup code. Choose the web sign-in method. A Cloudflare sign-in opens the library. Choosing a dedicated ID and password prompts you to register them for future visits.
 
-iPhoneの共有メニューからURLや写真を登録する場合は、iCloudにログイン済みのMacで `npm run setup:cloudflare-ja -- --iphone-share` を使います。自分の公開URLと認証情報が入ったショートカットが生成されます。 [iPhone共有の設定と使い方](docs/sharing.md#cloudflare-accessを使う公開版)
+The web sign-in supports Cloudflare, Google, Google Workspace, GitHub, Microsoft Entra ID, Facebook, LinkedIn, Okta, and OneLogin. To add a provider, register it under **Integrations → Identity providers** in Cloudflare Zero Trust and run setup again. You can link an account whose email differs from the Cloudflare administrator’s email. [Cloudflare identity providers](https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/)
 
-このスクリプトで公開した既存環境は、同じフォルダーで再実行するとD1のデータを保持したまま新しいWebログインに対応します。登録済みの所有者はCloudflareログインを継続します。方式を選び直す場合は、[初期設定のリセット](#初期設定をやり直す)を使います。MCPと外部APIはManaged OAuthで利用できます。
+Vectorize and Access propagation can take up to five minutes per step. The CLI shows what it is waiting for and the time remaining. Press Ctrl+C to interrupt. Run `npm run setup:cloudflare` again from the same folder to resume. To update, pull the latest code first. The CLI reuses your public URL and storage, applies pending D1 migrations, and updates the Worker if the app or authentication settings changed. Run `npm run setup:cloudflare -- --reauthenticate` if authentication expires. Setup state and secrets are kept in the Git-ignored `.wrangler/cloudflare-setup/` folder.
 
-WebのOAuthログインには、Cloudflare、Google、Google Workspace、GitHub、Microsoft Entra ID、Facebook、LinkedIn、Okta、OneLoginが使えます。Cloudflare以外を使う場合は、使うサービスをCloudflare Zero Trustの「Integrations → Identity providers」に登録してから、`npm run setup:cloudflare-ja` を再実行します。登録済みの方式が初期設定に追加されます。選んだサービスでログインし、表示されたアカウントを確認して登録します。セットアップに使ったCloudflareユーザーとメールアドレスが異なるアカウントも登録できます。[Cloudflareの認証プロバイダー設定](https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/)
+For an existing deployment, rerun setup to update web sign-in and Managed OAuth while keeping the D1 data. Registered owners keep their Cloudflare sign-in. To choose a different method, see [Reset setup](#reset-setup).
 
-VectorizeとCloudflare Accessの反映は、処理ごとに最大5分待ちます。待っている処理と残りの待機時間が表示され、反映されると自動で先に進みます。`Ctrl+C` で中断できます。
+### MCP and external API
 
-途中で止まった場合は、同じフォルダーで `npm run setup:cloudflare-ja` を再実行します。作成済みのリソースを再利用します。認証が切れた場合は `npm run setup:cloudflare-ja -- --reauthenticate` で再認証できます。セットアップの進捗とシークレットはGit管理対象外の `.wrangler/cloudflare-setup/` に保存します。
+Use `/mcp` on the deployed URL for MCP and `/api/…` for the external API. Sign in to MCP with the provider registered during web setup. If you chose an ID and password for the web, use the Cloudflare setup account for MCP. The external API also uses the setup account.
 
-MCPの接続先は公開URLの `/mcp` です。MCPのログインには初期設定で登録したOAuthプロバイダーと同じアカウントを使います。セットアップコマンドを開いたままブラウザーで初期設定を完了すると、選んだ方式だけがMCPに反映されます。先にコマンドを終了した場合は、初期設定の完了後に `npm run setup:cloudflare-ja` を再実行します。Webで専用IDとパスワードを選んだ場合は、MCPではセットアップ時のCloudflareアカウントを使います。外部API（`/api/…`）もセットアップ時のCloudflareアカウントで認証します。
+Keep the setup CLI open while you finish web setup so that it can apply the chosen provider to MCP. If you close it earlier, run setup again after registration. On existing deployments, rerun setup and reconnect the MCP client to pick up authentication changes. If an existing OAuth sign-in fails for MCP, sign in to the web app with the registered provider before reconnecting.
 
-既存の公開環境は、同じフォルダーで `npm run setup:cloudflare-ja` を一度実行してMCPの認証設定を更新し、MCPクライアントを再接続してください。以前にWebのOAuthを登録した環境でMCPの認証が通らない場合は、登録済みの方式でWebにログインしてから接続してください。
-
-Managed OAuthに登録するクライアントがHTTPSのコールバックURLを指定している場合は、初回の起動時に `--redirect-uri` を渡します。複数のURLを登録する場合はオプションを繰り返します。公開後に追加する場合は、Cloudflare AccessでMCPまたは外部APIに対応するアプリのManaged OAuth設定を使います。[Managed OAuth](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/managed-oauth/)
+If a Managed OAuth client supplies an HTTPS callback URL, provide it on the initial run. Repeat the option for additional callback URLs. For an existing deployment, add callbacks in the Managed OAuth settings for the matching application in Cloudflare Access. [Managed OAuth](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/managed-oauth/)
 
 ```sh
-npm run setup:cloudflare-ja -- --redirect-uri https://client.example.com/oauth/callback
+npm run setup:cloudflare -- --redirect-uri https://client.example.com/oauth/callback
 ```
 
-### 手動でデプロイする
+### Sharing from a device
 
-1. clone先で `npm ci` を実行します。自分のCloudflareアカウントでZero Trustを有効にし、`wrangler.self-hosted.example.jsonc` を `wrangler.self-hosted.jsonc` にコピーします。設定に自分のアカウントIDと、作成したD1・R2の情報を入れます。Vectorizeは256次元・コサイン類似度の索引を作り、`original_id` の文字列メタデータ索引を追加します。[Vectorizeの作成手順](#cloudflare本番のvectorize)
-2. `.dev.vars.self-hosted.json` に次の値をJSONで設定します。初期設定コードとダウンロード署名鍵は、別々に `openssl rand -hex 32` で生成します。Workers AIのアカウントIDには自分のCloudflareアカウントIDを設定し、同じアカウントで発行した推論用APIトークンを使います。
+On a Mac signed in to iCloud, generate a shortcut for your deployment. Use the default command for an English shortcut or specify a language explicitly.
+
+```sh
+npm run setup:cloudflare -- --iphone-share
+npm run setup:cloudflare -- --iphone-share --shortcut-language es
+```
+
+Transfer the signed file to your own iPhone or install it in Shortcuts on your Mac. It contains your deployment URL and dedicated sharing credentials. Windows and Android use the installed web app’s sharing integration. [Device sharing guide in Japanese](docs/sharing.md)
+
+### Deploy manually
+
+1. Run `npm ci`. Enable Zero Trust on your Cloudflare account. Copy `wrangler.self-hosted.example.jsonc` to `wrangler.self-hosted.jsonc` and set the account ID and the D1 and R2 resources you created. Create a 256-dimensional cosine Vectorize index and an `original_id` string metadata index. [Vectorize setup](#vectorize-in-production)
+2. Create `.dev.vars.self-hosted.json` with these secret names. Generate the setup code and download signing key independently with `openssl rand -hex 32`. Use the account ID and a Workers AI token from the same Cloudflare account.
 
    ```json
    {
      "ACCESS_OWNER_EMAIL": "owner@example.com",
-     "INITIAL_SETUP_CODE": "生成した64桁の16進コード",
-     "DOWNLOAD_SIGNING_KEY": "別に生成した64桁の16進鍵",
-     "WORKERS_AI_ACCOUNT_ID": "自分のCloudflareアカウントID",
-     "WORKERS_AI_API_TOKEN": "自分のWorkers AI APIトークン"
+     "INITIAL_SETUP_CODE": "your generated 64-character hex code",
+     "DOWNLOAD_SIGNING_KEY": "your independently generated 64-character hex key",
+     "WORKERS_AI_ACCOUNT_ID": "your Cloudflare account ID",
+     "WORKERS_AI_API_TOKEN": "your Workers AI API token"
    }
    ```
 
-3. 自分のアカウントへデプロイします。Wranglerはセットアップとデプロイに使い、普段は発行されたURLをブラウザで開きます。
+3. Apply the migrations and deploy with Wrangler.
 
    ```sh
    npx wrangler d1 migrations apply DB --remote --config wrangler.self-hosted.jsonc
    npx wrangler deploy --config wrangler.self-hosted.jsonc --secrets-file .dev.vars.self-hosted.json
    ```
 
-4. Cloudflare Accessで公開ホスト名を保護するSelf-hostedアプリを登録します。使うログイン方式を選び、`ACCESS_OWNER_EMAIL` と同じメールアドレスだけを許可するポリシーを作成します。Managed OAuthを有効にし、接続するMCPクライアントや外部APIクライアントのリダイレクトURIを登録します。添付の期限付きリンクをクライアントから取得できるように、`/files/*` はパス単位のBypassにします。この入口ではWorkerが署名と期限を検証します。[Workerを保護する](https://developers.cloudflare.com/workers/configuration/cloudflare-access/) · [Managed OAuth](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/managed-oauth/) · [パスの優先順位](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/app-paths/)
-5. ブラウザで公開URLを開き、Accessで本人としてログインします。`/setup` で使い切りコードを入力すると所有者登録が完了し、資料一覧が開きます。登録後は `/setup` が `404` になり、次回からはAccessのログインで資料一覧を開けます。
+4. Create a self-hosted Cloudflare Access application for your public hostname. Choose the sign-in method and allow only the email in `ACCESS_OWNER_EMAIL`. Enable Managed OAuth and register the callback URLs for MCP and API clients. Set a path-level Bypass for `/files/*` so clients can retrieve expiring attachment links. The Worker verifies their signature and expiration. [Protect a Worker](https://developers.cloudflare.com/workers/configuration/cloudflare-access/) · [Access path precedence](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/app-paths/)
+5. Open the public URL, authenticate as the owner, and enter the single-use code at `/setup`. After registration, `/setup` returns `404`. Use the deployed URL for the library.
 
-MCPには公開URLの `/mcp` を指定し、外部APIは同じURLの `/api/…` を使います。OAuth対応のクライアントでAccessの認証を完了すると利用できます。固定トークンを使う既存のショートカットなどは、Access設定で使う場合はOAuth対応のクライアントへ切り替えます。
+Use OAuth-capable clients for `/mcp` and `/api/…` in Access-protected deployments. Replace any legacy fixed-token shortcuts that call those endpoints with an OAuth-capable client.
 
-### 初期設定をやり直す
+### Reset setup
 
-コードの入力間違いではコードを消費しません。送信直後に通信が切れた場合は、公開URLのトップを開き直します。登録済みなら資料一覧が開き、未登録なら `/setup` で再試行できます。
+An incorrect code can be retried without consuming it. If the connection drops after submission, reopen the top-level URL. The library opens if registration completed, or you can retry at `/setup`.
 
-セットアップスクリプトで公開した環境では、同じフォルダーで次を実行すると新しいコードが発行されます。
+For a deployment created with the setup CLI, run the following to issue a new code.
 
 ```sh
-npm run setup:cloudflare-ja -- --reset-setup
+npm run setup:cloudflare -- --reset-setup
 ```
 
-手動でデプロイした環境では、リセット対応版をデプロイし、対象D1にマイグレーションを適用したうえで、Cloudflareを管理できる端末で実行します。`--remote` は本番D1、`--local` は指定した設定ファイルのローカルD1を対象にします。
+For a manual deployment, deploy a version that supports reset, apply migrations to the target D1 database, and run the reset from a machine that can administer that Cloudflare account. Use `--remote` for production D1 or `--local` for the local D1 described by the specified config.
 
 ```sh
 node scripts/reset-setup.mjs --remote --config wrangler.self-hosted.jsonc
 ```
 
-表示された新しいコードを使い、同じ許可済みアカウントで `/setup` を完了します。セットアップスクリプトで公開した環境では、ここでログイン方法を選び直します。以前のコードとMitamaPokkeのWebセッションは無効になり、設定完了後はページが再び `404` になります。メモ、添付、検索索引はそのままです。新しいコードを確認できなかった場合も、コマンドを再実行して発行し直せます。
+Sign in with the same permitted account and use the new code at `/setup`. Setup CLI deployments let you select the sign-in method again. The old code and MITAMA POKKE sessions expire. Notes, attachments, and search indexes are preserved. Rerun the reset command if you need to issue another code.
 
-## ローカルで試す
+## Run locally
 
-Node.js 24以上とnpmが必要です。
-Web画面はReactとHeroUIで構成し、Workerがビルド済みのJavaScriptとCSSを同じオリジンから配信します。
+The web app uses React and HeroUI. The Worker serves the compiled JavaScript and CSS from the same origin. Install Node.js 24 or later and npm.
 
 ```sh
 npm ci
@@ -110,38 +148,32 @@ npm test
 npm run build
 ```
 
-起動する場合は、`.dev.vars.example` を `.dev.vars` にコピーし、`DOWNLOAD_SIGNING_KEY` にランダム値を設定します。APIを直接呼ぶ場合は、`POC_API_TOKEN` に別のランダム値を設定します。各値は `openssl rand -hex 32` で生成できます。
+Copy `.dev.vars.local.example` to `.dev.vars` and set `DOWNLOAD_SIGNING_KEY`. To use the API directly, set `POC_API_TOKEN` to a separate value. Use `openssl rand -hex 32` to generate each value.
 
 ```sh
 npm run db:migrate
 npm run dev:preview
 ```
 
-[ローカル検証画面](http://127.0.0.1:8787/) をEdgeで開き、「新規登録」からメモやファイルを登録します。既存資料は初回表示時に一覧に追加されます。上部の検索欄から本文を探せます。通常の一覧と検索結果は、カードとリストを切り替え、作成日・更新日・名前・ラベル・ファイルタイプ・サイズで並べ替えられます。ラベルが複数ある資料は、名前順で最初のラベルを並べ替えに使います。ゴミ箱に移動した資料は通常の一覧と検索から外れ、左サイドバーの「ゴミ箱」から戻せます。
+Open the local preview in Edge and use **New item** to add a note or file. Use the search box to look for text. The library and results offer card and list layouts. You can sort by modification date, creation date, name, label, file type, or size. Items with multiple labels use their first label in alphabetical order for sorting. Trashed items can be restored from **Trash** in the sidebar. [Local preview](http://127.0.0.1:8787/)
 
-「メモ」ではプレーンテキスト、Markdown、HTMLを選べます。「ファイル」からもUTF-8のMarkdownとHTMLをメモとして登録できます。画像はPNG・JPEG・WebPに対応し、相対パスで参照している画像は本文中に表示されます。サブフォルダーを含む場合は、本文のあるフォルダーを「画像フォルダー」で選びます。外部画像は読み込みません。意味検索が有効な環境では、添付画像の検索結果に参照元のメモが付きます。
+Notes support plain text, Markdown, and HTML. The file tab can also import UTF-8 Markdown and HTML as notes. You can attach PNG, JPEG, or WebP images alongside their source text. Select the directory containing the document under **Image folder** to preserve relative paths in subfolders. The app loads included images from relative paths and skips remote images. Semantic image matches can show related notes.
 
-メモ本文へのドロップと「ファイル」からの登録では、ZIPを含む任意の形式を1件300 MBまで保存できます。登録容量を変える場合は起動時に指定します。容量は十進MBで、`unlimited` はアプリ側の上限を解除します。
+The **File** tab and drag-and-drop in the editor accept files up to 300 MB each, including ZIP files. Set the limit at startup in decimal megabytes or disable the app’s limit.
 
 ```sh
 npm run dev:preview -- --var WEB_UPLOAD_LIMIT_MB:500
 npm run dev:preview -- --var WEB_UPLOAD_LIMIT_MB:unlimited
 ```
 
-新規登録と既存メモの編集は同じ画面で行います。新規登録時は「メモ」「ファイル」から選びます。「⋮」の「形式」でプレーンテキスト・Markdown・HTMLを選べます。MarkdownとHTMLでは下部の書式バーを使えます。本文の下にあるラベル欄に `#仕事 #1234` のように入力できます。ラベルは本文と別に保存され、一覧の絞り込みに使えます。保存してもメモIDと添付はそのままで、検索は更新後の本文を使います。登録時のファイルは「⋮」から原本としてダウンロードできます。
+New and existing notes use the same editor. Markdown and HTML have a formatting toolbar. Enter labels such as `#work #1234` below the note to filter the library. Updating a note keeps its ID and attachments and updates searchable text. Download the original from the item menu.
 
-### HTTP APIを直接試す
+### Call the HTTP API
 
-検証画面を開かずにAPIだけを起動する場合は、次を実行します。
-
-```sh
-npm run dev
-```
-
-別のターミナルで、`MITAMAPOKKE_TOKEN` に設定したAPIトークンを入れて実行します。
+Run `npm run dev` for the API without the local preview configuration. Set `MITAMAPOKKE_TOKEN` to your API token in a separate terminal.
 
 ```sh
-printf 'MitamaPokkeの動作確認用メモ\n' |
+printf 'MITAMA POKKE sample note\n' |
   curl --fail-with-body --silent --show-error \
     -H "Authorization: Bearer ${MITAMAPOKKE_TOKEN}" \
     -H 'Content-Type: text/plain' \
@@ -149,11 +181,11 @@ printf 'MitamaPokkeの動作確認用メモ\n' |
     --data-binary @- http://127.0.0.1:8787/api/files
 ```
 
-返された `downloadUrl` を開くと原本を取得できます。ローカル起動ではWranglerのR2とD1のエミュレーションを使います。
+Use the returned `downloadUrl` to retrieve the original. Wrangler emulates R2 and D1 locally.
 
-### 索引化の状態と検索
+### Indexing and text search
 
-登録レスポンスの `id` を `MITAMAPOKKE_FILE_ID` に設定します。
+Set `MITAMAPOKKE_FILE_ID` to the returned `id`.
 
 ```sh
 curl --fail-with-body --silent --show-error \
@@ -163,41 +195,37 @@ curl --fail-with-body --silent --show-error \
 curl --fail-with-body --silent --show-error \
   -H "Authorization: Bearer ${MITAMAPOKKE_TOKEN}" \
   -H 'Content-Type: application/json' \
-  --data '{"query":"動作確認用メモ"}' http://127.0.0.1:8787/api/search
+  --data '{"query":"sample note"}' http://127.0.0.1:8787/api/search
 ```
 
-`indexStatus` は、処理待ちの `pending`、処理中の `processing`、検索可能な `indexed`、対象外の `skipped`、失敗した `failed` のいずれかです。索引の状態を保存していない原本は `not_indexed`、D1に接続できない場合は `unavailable` を返します。以前に登録した原本や失敗した原本は、同じ `/api/files/{id}/index` へ認証付きの `POST` を送って索引化できます。中断した処理は5分後に同じ手順で再試行できます。
+The `indexStatus` can be `pending`, `processing`, `indexed`, `skipped`, or `failed`. An original without a recorded state returns `not_indexed`. If D1 is unavailable, the API returns `unavailable`. Send an authenticated `POST` to `/api/files/{id}/index` to index an existing file or retry a failed job. Interrupted jobs can be retried after five minutes. In MCP, use `get_original` to check status and `search_originals` to search.
 
-MCPでは `get_original` で状態を確認し、`search_originals` で本文を検索できます。
+### Workers AI semantic search
 
-### Workers AIの意味検索
+Set `WORKERS_AI_ACCOUNT_ID` and `WORKERS_AI_API_TOKEN` in `.dev.vars` to credentials for your own Cloudflare account. Run `npm run db:migrate` and `npm run dev:preview`. [Cloudflare Workers AI REST API guide](https://developers.cloudflare.com/workers-ai/get-started/rest-api/)
 
-個人Cloudflareアカウントの `WORKERS_AI_ACCOUNT_ID` と、同じアカウントに限定した `WORKERS_AI_API_TOKEN` を `.dev.vars` に設定してから、`npm run db:migrate` と `npm run dev:preview` を実行します。トークンの作成手順は [CloudflareのREST APIガイド](https://developers.cloudflare.com/workers-ai/get-started/rest-api/) を参照してください。
+The app updates the index when content is added or edited. `@cf/google/embeddinggemma-2` embeds text and images, and `@cf/google/gemma-4-26b-a4b-it` extracts descriptions and visible text from PNG, JPEG, and WebP images. D1 stores text, embeddings, and processing status. R2 stores originals. Inference counts toward Cloudflare usage.
 
-有効にすると、登録・変更時に検索索引を更新します。テキストと画像のベクトルは `@cf/google/embeddinggemma-2` で作成します。PNG・JPEG・WebPの画像の説明文と読み取れる文字は `@cf/google/gemma-4-26b-a4b-it` で取得します。検索用テキストとベクトル、処理状態はD1に保存し、原本はR2に保存します。推論にはCloudflareの利用量が発生します。
+Use `text` for substring search across filenames, labels, content, and descriptions, `semantic` for semantic search, or `hybrid` for both. The HTTP API and MCP accept the same `mode`. When omitted, environments with Workers AI use `hybrid`, and standard local environments use `text`. If inference fails during a hybrid search, the API returns text matches with a failure status. The cosine thresholds start at 0.68 for text and 0.64 for images, based on sample Japanese notes and images.
 
-検索方式は `text`（ファイル名・ラベル・本文・説明文などの部分一致）、`semantic`（意味検索）、`hybrid`（両方）から選べます。HTTP APIのJSONとMCPツールで同じ `mode` を指定できます。方式を省略すると、Workers AIが有効な環境は `hybrid`、通常のローカル環境は `text` です。両方を使う検索で推論に失敗した場合は部分一致の結果と失敗状態を返します。
+For an existing local environment, apply migrations and open **Settings → Search index → Build or retry** to process unindexed items. Use the retry button on an item or attachment, or send an authenticated `POST /api/files/{id}/index`. D1 tracks pending and failed work so you can retry with the original already stored.
 
-意味検索で候補を絞るコサイン類似度の初期値は、テキストが0.68、画像が0.64です。架空の日本語メモと画像を使い、関連する資料と無関係な資料を比較して調整しました。
+### Vectorize in production
 
-既存のローカル環境には `npm run db:migrate` でマイグレーションを適用します。「設定 → 既存資料の検索索引を作成・再試行」で未索引の資料を処理できます。個別の資料やその添付は、資料画面の再試行ボタンまたは認証付きの `POST /api/files/{id}/index` で指定できます。未処理や失敗はD1に残り、原本を再アップロードせずに再試行できます。
+Bind `VECTORIZE` to the Worker to select nearby candidates from Vectorize and check each item’s visibility and latest passages in D1. Keep the embeddings in D1 for synchronization retries and for local semantic search without a Vectorize binding.
 
-### Cloudflare本番のVectorize
+Deployments created with the setup CLI use the destination saved in `.wrangler/cloudflare-setup/`. For a manual deployment, use the same `wrangler.self-hosted.jsonc` you originally deployed with.
 
-本番Workerに `VECTORIZE` をバインドすると、意味検索はVectorizeから近い候補を取得し、D1で資料の公開状態と最新の断片を確認します。ベクトルはD1にも保存し、同期の再試行に使います。Vectorizeのバインディングがないローカル環境では、D1のベクトルで検索できます。
+To create an index for a new Cloudflare environment, follow these steps.
 
-セットアップCLIで公開した環境は、`.wrangler/cloudflare-setup/` に保存したデプロイ先を使います。手動で作った環境では、デプロイ時と同じ `wrangler.self-hosted.jsonc` を指定します。
-
-新しいCloudflare環境を構築する場合は、以下の手順で索引を作成します。
-
-1. 本番Workerと同じCloudflareアカウントで、256次元、コサイン類似度の索引を作り、`original_id` の文字列メタデータ索引を作ります。
+1. For a new environment, create the index and metadata index in the same Cloudflare account as the production Worker.
 
    ```sh
    npx wrangler vectorize create mitamapokke-semantic --dimensions=256 --metric=cosine
    npx wrangler vectorize create-metadata-index mitamapokke-semantic --property-name=original_id --type=string
    ```
 
-2. 本番D1にマイグレーションを適用します。本番のWrangler設定に、既存のD1・R2設定と合わせて次の項目を設定してデプロイします。`vars` に既存の項目がある場合はそこに追加します。
+2. Apply production D1 migrations and merge these settings into the production Wrangler configuration alongside the existing D1 and R2 bindings. Deploy the Worker.
 
    ```jsonc
    "vectorize": [{ "binding": "VECTORIZE", "index_name": "mitamapokke-semantic" }],
@@ -205,7 +233,7 @@ MCPでは `get_original` で状態を確認し、`search_originals` で本文を
    "vars": { "VECTORIZE_READS": "0" }
    ```
 
-3. Cronは1回につき最大64ベクトルをD1から同期します。既存の埋め込みもそのまま使います。本番D1で次のSQLを実行し、未同期件数が0になったら、Vectorizeへの反映を数秒待って `VECTORIZE_READS` を `"1"` に変更し再デプロイします。
+3. Each scheduled run syncs up to 64 vectors from D1, including existing embeddings. Run the following query in production D1. When the count reaches zero, wait a few seconds for propagation, set `VECTORIZE_READS` to `"1"`, and redeploy.
 
    ```sql
    SELECT count(*) AS pending_vectors
@@ -214,104 +242,81 @@ MCPでは `get_original` で状態を確認し、`search_originals` で本文を
    WHERE passage.vector_synced = 0 AND state.state = 'indexed';
    ```
 
-新規登録や編集のベクトルは、埋め込み作成のあとに次回以降のCronで反映します。検索は種別ごとに近い断片から候補を取得します。少数の資料やゴミ箱の資料が候補の大部分を占める場合は、追加で候補を取得します。Vectorizeの取得件数と検索フィルターの上限に達した場合、結果が10件に満たないことがあります。
+After an item is added or edited, later scheduled runs sync its new embeddings. Search selects similar passages by type and can fetch more candidates when the results are dominated by a few items or by items in the trash. Result counts may be below ten when Vectorize query or filter limits are reached.
 
-### 音声・動画の内容検索
+### Search audio and video by content
 
-Cloudflare Workers AIのEmbeddingGemma 2に原本を渡し、ファイルごとに内容を索引化します。「ピアノの楽曲」や「滝が映った動画」のように検索できます。検索結果から添付を開くと、既存のプレビューで先頭から再生します。
+MITAMA POKKE sends each original to EmbeddingGemma 2 in Cloudflare Workers AI and indexes the file as a whole. Try searches such as “piano music” or “a video of a waterfall.” Open an attachment from the results to play it from the beginning in the existing preview.
 
-初回の対象は非圧縮PCMのWAV（4分まで）と、映像トラックがあり長さを読み取れる通常のMP4（45秒まで）です。どちらも8 MiBまでです。登録済みファイルは「設定 → 検索索引 → 作成・再試行」で更新できます。対象外の原本も、ファイル名などで検索できます。
+The initial scope is uncompressed PCM WAV up to four minutes and standard MP4 with a video track and readable duration up to 45 seconds. Both formats have an 8 MiB limit. Reindex existing files under **Settings → Search index → Build or retry**. You can still search other files by name and other metadata.
 
-この機能は既存のWorkerとキューを使います。Workers AI、R2、Vectorizeなどの利用をそれぞれの無料枠内に収めれば、Workers PaidやCloudflare Containersは不要です。
+This feature uses the existing Worker and queue. It can run on Workers Free within the free allowances for the services it uses, including Workers AI, R2, and Vectorize.
 
-### PDF・Excelの参照位置付き検索
+### Search PDF and Excel by location
 
-Pythonの仮想環境を用意し、`.dev.vars` の `DOCUMENT_API_TOKEN` に別のランダムな値を設定します。Workers AIの設定を済ませた上で、`npm run db:migrate` を実行し、`npm run dev:documents` と `npm run dev:preview` を別々のターミナルで起動します。
+Set `DOCUMENT_API_TOKEN` to a separate random value in `.dev.vars` and configure Workers AI. Create a Python virtual environment, install the local extraction dependencies, and run `npm run db:migrate`. Start `npm run dev:documents` and `npm run dev:preview` in separate terminals.
 
 ```sh
 python3 -m venv .venv
 .venv/bin/python -m pip install -r scripts/document-requirements.txt
 ```
 
-PDFは文字レイヤーをページごとに読み取ります。Excelの `.xlsx` は、シートの最初のデータ行が文字列だけなら列見出しとして使い、その後の行の値に添えます。数式セルには保存済みの計算結果を使います。原本はローカルで読み取り、EmbeddingGemma 2には索引化する文字列を送ります。
+The local service reads the PDF text layer page by page. For `.xlsx` it uses the first data row as column headers when it contains only text, and cached calculation results for formula cells. It sends the extracted text to EmbeddingGemma 2. Search results include `location.page` for PDFs or `location.sheetName` and `location.cellRange` for spreadsheets. Use an authenticated `POST /api/files/{id}/index` to reindex a registered file. The proof of concept supports files up to 8 MiB, PDFs with text layers up to 50 pages, and workbooks with up to 500 rows total and 80 columns per row.
 
-意味検索の結果には原本リンクに加え、`location.page`、または `location.sheetName` と `location.cellRange` が付きます。登録済みの原本は認証付きの `POST /api/files/{id}/index` で再索引化できます。PoCの対象は、1ファイル8 MiBまでの文字レイヤー付きPDF（50ページまで）と `.xlsx`（全シート合計500行まで、各行80列まで）です。
+### Import notes from other apps
 
-### エクスポートZIPの自動判定
+Use **Settings → Import**, choose an export file, then select **Import**. ZIP detection looks for Google Keep note JSON, Notion page and database IDs or split archives, OneNote section headers, and Apple Notes PDF metadata. When the source is unclear or mixed, select the source from the import history and reuse the uploaded archive. Standalone ENEX, Markdown, PDF, and OneNote files are identified by extension.
 
-「設定 → インポート」でエクスポートファイルを選び、「取り込む」を押します。ZIPは中身から取り込み元を判定します。判定にはKeepのメモJSON、Notionのページ・データベースのIDや分割ZIP、OneNoteのセクションのヘッダー、Apple Notesで作成されたことを示すPDF内の情報を使います。ZIP自体の名前は判定に使いません。
+- **Google Keep.** Upload the ZIP from Google Takeout as-is. The importer carries over titles, content, attachments, labels, checklist completion, dates, pinning, and archive state. Items in the trash are excluded. The local limits are 256 MiB and 12,000 entries per ZIP, 1 MiB per note JSON, and 8 MiB per attachment. Each ZIP must include the attachments referenced by its notes. [Export Keep data](https://support.google.com/keep/answer/10017039)
+- **Evernote.** Upload a UTF-8 ENEX file. The importer keeps titles, content, tags, dates, attachments, and the original ENEX. Encrypted content remains in the original export. Local limits are 256 MiB per export, 24 MiB per note, and 8 MiB per attachment. [Export from Evernote](https://help.evernote.com/hc/en-us/articles/209005557-Export-Notes-and-Notebooks-as-ENEX-or-HTML)
+- **Notion.** Export as Markdown and CSV with subpages, then upload the ZIP. Page hierarchy, CSV values, and included attachments referenced by Markdown are carried over. Original Markdown and CSV bytes are retained. Remote URLs remain references. Local limits are 256 MiB per export, 4 MiB per Markdown or CSV file, and 8 MiB per attachment. [Export from Notion](https://www.notion.com/help/export-your-content)
+- **Apple Notes.** Upload Markdown or PDF, or a ZIP containing a folder of exported files and related attachments. The importer attaches files referenced by relative Markdown links and indexes PDF text layers by page. It keeps the original bytes. Local limits are 256 MiB per export or ZIP and 8 MiB per note or attachment. [Export Apple Notes](https://support.apple.com/guide/notes/import-export-and-print-notes-not201900c07/4.13/mac/26)
+- **OneNote.** Upload a personal OneDrive notebook ZIP or an individual `.one` file. The importer keeps page content, table text, available images and embedded files, and provenance from folder, section, and page hierarchy. The original section remains available for download. Local limits are 256 MiB per export or ZIP, 8 MiB per section, 500 pages per section, and 8 MiB of attachments in total. [Export a OneNote notebook](https://support.microsoft.com/en-gb/office/export-and-import-onenote-notebooks-9996615a-3c9d-4810-8102-fb41d3b5ef55)
 
-手がかりのないZIPや複数の対応形式が混在するZIPでは、取り込み履歴から形式を選びます。その場で受信済みのZIPを使うので、再アップロードは不要です。単体のENEX・Markdown・PDF・OneNoteセクションは拡張子から判定します。
-
-対応サービスのアイコンは各サービスの公式ストア掲載画像を使用しています。[Google Keep](https://play.google.com/store/apps/details?id=com.google.android.keep)・[Evernote](https://apps.apple.com/us/app/id281796108)・[Notion](https://apps.apple.com/us/app/id1232780281)・[Apple Notes](https://apps.apple.com/us/app/id1110145109)・[Microsoft OneNote](https://apps.apple.com/us/app/id410395246)。Evernoteと象のロゴはBending Spoons US Inc.の商標です。
-
-### Google Keepの取り込み
-
-`npm run db:migrate` を実行し、`npm run dev:preview` でローカル画面を開きます。「ノートを取り込む」で、Keepを含むGoogle TakeoutのZIPを展開せずに選びます。本文、タイトル、添付、ラベル、チェックリストの完了状態、作成・更新日時、ピン留め、アーカイブ状態が引き継がれます。ゴミ箱のメモは除外されます。[Google Keepのエクスポート手順](https://support.google.com/keep/answer/10017039)
-
-ZIPの保存が完了した後は、途中で画面を閉じたりプロセスが止まったりしても、取り込み履歴の「取り込みを再開」から続行できます。処理中のサーバーが強制終了した場合は、最後の進捗記録から最大5分で再開できます。同じZIPを選んだときは登録済みのメモと添付を再利用し、件数を履歴に表示します。取り込んだメモは既存の部分一致検索とMCPの `search_originals` から探せます。設定済みの意味検索にも追加されます。
-
-ローカルPoCは1件のZIPを単位とし、256 MiB、ZIP内12,000項目、メモJSON 1 MiB、添付1件8 MiBまで扱います。個別ZIP内にメモが参照する添付が含まれている必要があります。実データを本番へ取り込む前に、本番環境の永続ストレージとアップロード上限を確認してください。
-
-### 認証付きのWeb画面
-
-HTTPS環境で `WEB_UI_TOKEN` をWorkerのシークレットに設定すると、トップページでWebアクセストークンを使ってログインできます。MCPの `POC_API_TOKEN` とは別に `openssl rand -hex 32` で生成します。画面は入力したトークンをメモリに持ち、タブの再読み込みや「画面をロック」でログイン画面に戻ります。
-
-`npm run dev:preview` では、`127.0.0.1` のWeb画面でログインを省略します。スマホ向けにローカルHTTPSを用意した場合は、起動時に `--var LOCAL_WEB_PREVIEW_ORIGIN:https://192.168.0.26:8787` のように実際のHTTPSオリジンを指定すると、そのURLのWeb画面でもログインを省略できます。そのURLに接続できる端末から、登録済みの資料を閲覧・編集できます。
-
-同じWi-FiのスマホからHTTPで開く場合は、`.dev.vars` に `WEB_UI_TOKEN` を設定し、MacのWi-Fi IPアドレスを使って起動します。スマホとMacの両方でWebアクセストークンが必要です。
-
-```sh
-npm run dev -- --ip 0.0.0.0 --port 8787 --var LOCAL_WEB_HTTP_ORIGIN:http://192.168.0.160:8787
-```
-
-Macの有線LAN側のアドレスでも開く場合は、`LOCAL_WEB_HTTP_ORIGIN` に2つのオリジンをカンマ区切りで指定します。
-
-スマホの動作確認でログインを省略する場合は、以下のコマンドで起動します。`127.0.0.1` と `192.168.0.*` のポート `8787` が対象です。これらのURLに接続できる端末は、登録済みの資料を閲覧・編集できます。
-
-```sh
-npm run dev -- --ip 0.0.0.0 --port 8787 --var 'LOCAL_WEB_HTTP_PREVIEW_ORIGIN:http://127.0.0.1:8787,http://192.168.0.*:8787'
-```
-
-再開には、ZIPの原本を保存したR2と取り込み履歴を記録したD1の両方が必要です。Workerを更新する場合も同じR2とD1を使います。運用環境で架空のZIPの保存・再開まで確認してから、実データを取り込んでください。
-
-### EvernoteとNotionの取り込み
-
-「設定 → インポート」で、書き出したファイルをそのまま指定します。ファイルの送信後は、Keepと同じ履歴から一時停止した取り込みを再開できます。再投入時は、同じノートやページと添付を再利用します。
-
-- **Evernote**はUTF-8のENEXを使用します。タイトル、本文、タグ、書き出しに含まれる作成・更新日時、添付を移行します。本文を検索用のテキストとして保存し、もとのENEXもローカルに保持します。暗号化された本文はENEXに残ります。[Evernote公式のENEX書き出し手順](https://help.evernote.com/hc/en-us/articles/209005557-Export-Notes-and-Notebooks-as-ENEX-or-HTML)
-- **Notion**はサブページを含めた「Markdown & CSV」のZIPを使用します。ページ階層、データベースのCSVの値、Markdownから参照される同梱添付を移行します。MarkdownとCSVは元のバイト列を保持します。検索結果の詳細から階層と元ファイル名を確認できます。[Notion公式の書き出し手順](https://www.notion.com/help/export-your-content)
-
-ローカルPoCは、元ファイル1件256 MiB、添付1件8 MiBまでを扱います。ENEXはノート1件あたり24 MiB、NotionはMarkdown・CSV各4 MiBまでです。Notionの外部URLは参照として元のMarkdownに残り、添付の取得元は同梱のファイルです。
-
-### Apple NotesとOneNoteの取り込み
-
-- **Apple Notes**は、書き出したMarkdownまたはPDFを選びます。複数の書き出しを一度に移す場合は、フォルダーと関連ファイルをまとめたZIPを選べます。Markdownの相対リンクが指す同梱ファイルを添付にし、PDFは文字レイヤーをページ番号付きで索引化します。原本は元のバイト列で保持します。書き出しに含まれない添付やメタデータは取り込み対象にできません。[Apple Notesの書き出し手順](https://support.apple.com/guide/notes/import-export-and-print-notes-not201900c07/4.13/mac/26)
-- **OneNote**は、個人用OneDriveから書き出したノートブックZIPまたは単体の `.one` を選びます。ZIP内のフォルダーとセクション、ページの入れ子を出典として表示します。ページ本文、表の文字、取得できる画像・埋め込みファイルを移行します。検索結果の詳細から元のセクションもダウンロードできます。配置や手書きの見た目は元セクションに残り、検索には抽出できた文字を使います。[OneNoteの書き出し手順](https://support.microsoft.com/en-gb/onenote/export-and-import-onenote-notebooks) · [OneNoteファイル形式](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-one/)
-
-Apple NotesのPDFとOneNoteは、前述の `DOCUMENT_API_TOKEN` とローカル文書読み取りサービスを使います。OneNoteを使う場合はRustを入れ、セクション読み取り用プログラムをビルドしてからサービスを起動します。読み取り用ライブラリは [onenote_parser](https://docs.rs/onenote_parser/2.1.1/onenote_parser/) です。
+Apple Notes PDFs and OneNote use the local document extraction service and `DOCUMENT_API_TOKEN`. For OneNote, install Rust and build the section reader before starting the service.
 
 ```sh
 cargo build --locked --release --manifest-path scripts/onenote-parser/Cargo.toml
 npm run dev:documents
 ```
 
-ローカルPoCでは、書き出し・ZIP1件256 MiB、Apple Notesのノートまたは添付1件8 MiB、OneNoteのセクション1件8 MiBを上限とします。OneNoteはセクション1件500ページまで、添付の合計8 MiBまでです。
+Once the upload finishes, import runs server-side. Check or resume a job from the import history. If server processing is forcibly interrupted, you can resume within five minutes of its last recorded progress. Uploading the same archive again reuses already imported notes and attachments. To resume after updating a Worker, keep the same R2 bucket for originals and D1 database for job history. Validate upload and resume on sample data before importing real exports. Imported notes appear in text search, MCP `search_originals`, and semantic search where configured.
 
-## ChatGPT連携の検証条件
+Service icons come from their official store listings. Evernote and the elephant logo are trademarks of Bending Spoons US Inc.
 
-- 個人のChatGPT Plusと、同じアカウントの個人用OpenAI Platformを確認します。検証用のSecure MCP Tunnelをローカルの `/mcp` に接続し、ChatGPT Webで個人用プラグインとして追加します。
-- トンネルの接続先は、架空の資料だけを入れたローカル環境に分離します。MCPサーバーの認証には `POC_API_TOKEN`、原本リンクの発行には `DOWNLOAD_SIGNING_KEY` を使います。
-- `register_attachment` を使い、6形式のサンプルを実際のChatGPT会話から登録します。返されたリンクで原本を取得し、元のファイルと照合します。配信先は `FILE_DOWNLOAD_HOSTS` で管理し、既定では `files.oaiusercontent.com` と実機で確認した `sdmntprjapaneast.oaiusercontent.com` を完全一致で許可します。
-- 音声・動画はGPT-6.3 Astraで1件ずつ添付して確認しました。Excelは単独での添付を確認しました。
-- MCPで受け取る原本の上限は1ファイル8 MiBです。ダウンロードリンクは発行から10分間有効です。リンクを持つ人は期限内に原本を取得できるため、実機検証には架空の資料を使います。
+### Authenticate the local web interface
 
-[Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) · [MCPのファイル入力仕様](https://developers.openai.com/plugins/reference)
+In HTTPS deployments, setting a `WEB_UI_TOKEN` Worker secret enables the token sign-in on the top-level page. Generate a value separately from `POC_API_TOKEN` with `openssl rand -hex 32`. The token is held in memory. A reload or **Lock screen** returns to the sign-in screen.
 
-## 設計資料
+`npm run dev:preview` skips sign-in on `127.0.0.1`. With a trusted local HTTPS origin for a mobile device, pass an explicit origin such as `--var LOCAL_WEB_PREVIEW_ORIGIN:https://192.168.0.26:8787` to allow access to the preview from that origin.
 
-[iPhone・Mac・Windows・Androidの共有メニューから登録する](docs/sharing.md)
+For plain HTTP on the same Wi-Fi network, set `WEB_UI_TOKEN` in `.dev.vars` and use your Mac’s local IP in this command. Both the Mac and phone need the token. You can provide two comma-separated origins to include the wired LAN IP.
 
-[デザインルール](docs/design-rules.md)
+```sh
+npm run dev -- --ip 0.0.0.0 --port 8787 --var LOCAL_WEB_HTTP_ORIGIN:http://192.168.0.160:8787
+```
 
-[初期調査と設計案](docs/memo-app-handoff.md)
+For a sign-in-free mobile preview, the following example applies to port `8787` on `127.0.0.1` and `192.168.0.*`. Devices with access to those URLs can view and edit the local data.
+
+```sh
+npm run dev -- --ip 0.0.0.0 --port 8787 --var 'LOCAL_WEB_HTTP_PREVIEW_ORIGIN:http://127.0.0.1:8787,http://192.168.0.*:8787'
+```
+
+## Use MITAMA POKKE from ChatGPT
+
+1. Append `/mcp` to the public HTTPS URL of your Worker deployed with the setup CLI.
+2. In ChatGPT Web, add a custom MCP server under **Plugins** and enter that URL as the connection endpoint.
+3. Select OAuth and sign in with the MCP account configured during MITAMA POKKE setup. See the MCP sign-in details in the setup CLI section above. [Connect a custom MCP server in ChatGPT](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt)
+
+### Validation notes
+
+- Six sample formats were registered from a ChatGPT conversation with `register_attachment`. The downloaded originals were compared with the uploaded samples. Download hosts are restricted to exact names in `FILE_DOWNLOAD_HOSTS`. The defaults include `files.oaiusercontent.com` and `sdmntprjapaneast.oaiusercontent.com`, which was observed during validation.
+- The [Japanese README](README-ja.md) records individual audio and video tests in GPT-6.3 Astra and a separate Excel attachment test. The MCP input limit is 8 MiB per file, and download links expire after ten minutes. Use sample files for these checks because anyone with a current download link can use it.
+
+[MCP file input reference](https://developers.openai.com/plugins/reference)
+
+## Project documents
+
+- [Share from iPhone, Mac, Windows, and Android](docs/sharing.md) (Japanese)
+- [Design rules](docs/design-rules.md) (Japanese)
+- [Initial research and design notes](docs/memo-app-handoff.md) (Japanese)

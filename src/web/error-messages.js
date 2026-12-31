@@ -3,7 +3,7 @@ export const errorMessages = `
 音声・動画の索引処理を予約できませんでした。|Could not queue audio or video indexing.|无法将音频或视频加入索引队列。|ऑडियो या वीडियो को इंडेक्सिंग कतार में नहीं जोड़ा जा सका।|No se pudo poner en cola la indexación de audio o vídeo.
 原本の処理に失敗しました。|Could not process the original file.|无法处理原始文件。|मूल फ़ाइल प्रोसेस नहीं हो सकी।|No se pudo procesar el archivo original.
 原本が見つかりません。|The original file was not found.|找不到原始文件。|मूल फ़ाइल नहीं मिली।|No se encontró el archivo original.
-ミタマポッケに送る認証情報を確認してください。|Check the credentials for Send to MitamaPokke.|请检查“发送到 MitamaPokke”的凭据。|MitamaPokke पर भेजने की क्रेडेंशियल जाँचें।|Comprueba las credenciales de Enviar a MitamaPokke.
+MITAMA POKKEに送る認証情報を確認してください。|Check the credentials for Send to MITAMA POKKE.|请检查“发送到 MITAMA POKKE”的凭据。|MITAMA POKKE पर भेजने की क्रेडेंशियल जाँचें।|Comprueba las credenciales de Enviar a MITAMA POKKE.
 本文とラベルを確認してください。|Check the content and labels.|请检查正文和标签。|सामग्री और लेबल जाँचें।|Comprueba el contenido y las etiquetas.
 メモ本文の形式を確認してください。|Check the note’s content format.|请检查笔记正文格式。|नोट की सामग्री का फ़ॉर्मैट जाँचें।|Comprueba el formato del contenido de la nota.
 共有する文章は128 KiBまでです。|Shared text can be up to 128 KiB.|分享的文本最多 128 KiB。|शेयर किया गया टेक्स्ट अधिकतम 128 KiB का हो सकता है।|El texto compartido puede ocupar hasta 128 KiB.

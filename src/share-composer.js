@@ -40,7 +40,7 @@ export async function expireShareDrafts(env, scheduledTime) {
 // ログインが必要なときだけ案内を表示し、共有先を同じタブに保つ。
 export function shareComposerPage(ownerLogin, locale = "en") {
   const response = authenticationPage("共有メモ", `
-    <p role="status">${translate(locale, ownerLogin ? "共有メモを開くにはログインしてください。" : "ミタマポッケにログインしてから共有メニューを開き直してください。")}</p>
+    <p role="status">${translate(locale, ownerLogin ? "共有メモを開くにはログインしてください。" : "MITAMA POKKEにログインしてから共有メニューを開き直してください。")}</p>
     ${ownerLogin ? `<p class="auth-account-hint"><a id="share-note-login" href="/login?share=1">${translate(locale, "ログイン")}</a></p>` : ""}
   `, { locale, script: ownerLogin ? `
     const ticket = location.hash.slice(1);

@@ -89,7 +89,7 @@ export function setupShareInbox({ request, onSaved, showStatus, openDraft }) {
       panel.focus();
       clearLocation();
       showStatus("share-inbox-status", receivedError === "empty"
-        ? t("共有された内容がありません。") : t("共有を受け取れませんでした。ミタマポッケを開いてからもう一度共有してください。"), true);
+        ? t("共有された内容がありません。") : t("共有を受け取れませんでした。MITAMA POKKEを開いてからもう一度共有してください。"), true);
       return;
     }
     try {

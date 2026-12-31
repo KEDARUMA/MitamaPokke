@@ -50,14 +50,44 @@ form.addEventListener("submit", async (event) => {
 
 // 経路単位のAccess設定を導入した環境でログイン方式の選択を有効にする。
 export function usesOwnerLogin(env) {
-  return env.AUTH_MODE === "cloudflare-access" && env.OWNER_LOGIN_CHOICES === "1";
+  return usesStandaloneOwnerLogin(env) || (env.AUTH_MODE === "cloudflare-access" && env.OWNER_LOGIN_CHOICES === "1");
+}
+
+// ボタンから作成したWorkerは、アプリ内のIDとパスワードで所有者を認証する。
+export function usesStandaloneOwnerLogin(env) {
+  return env.AUTH_MODE === "standalone-owner";
+}
+
+// ボタン版の署名鍵は初回に生成し、再デプロイしても同じD1から読み出す。
+export async function withStandaloneOwnerKeys(env) {
+  const select = env.DB.prepare("SELECT web_auth_secret, download_signing_key FROM standalone_owner_keys WHERE singleton = 1");
+  let keys = await select.first();
+  if (!keys && validStandaloneCode(env.INITIAL_SETUP_CODE)) {
+    await env.DB.prepare(`
+      INSERT INTO standalone_owner_keys (singleton, web_auth_secret, download_signing_key)
+      VALUES (1, ?, ?) ON CONFLICT(singleton) DO NOTHING
+    `).bind(randomHex(32), randomHex(32)).run();
+    keys = await select.first();
+  }
+  return Object.assign(Object.create(env), {
+    WEB_AUTH_SECRET: keys?.web_auth_secret,
+    DOWNLOAD_SIGNING_KEY: keys?.download_signing_key,
+  });
 }
 
 // 公開入口、初期設定、外部OAuthの認証を、それぞれの入口で確認する。
 export async function checkOwnerLoginRequest(request, env, context, url) {
-  if (url.protocol !== "https:" || !hex64.test(env.WEB_AUTH_SECRET ?? "")) return empty(404);
+  if (url.protocol !== "https:") return empty(404);
   const route = url.pathname;
   const locale = localeFromCookie(request.headers.get("cookie") ?? "");
+  const standalone = usesStandaloneOwnerLogin(env);
+  if (!hex64.test(env.WEB_AUTH_SECRET ?? "")) {
+    return standalone && (route === "/" || route === "/setup")
+      ? authenticationPage("MITAMA POKKEの初期設定", "", {
+        locale, status: 503, error: "Cloudflareのシークレットに20〜64文字の初期設定コードを設定してください。",
+      })
+      : empty(404);
+  }
   if (route === "/logout") return logout(request, url);
   const owner = await env.DB.prepare(`
     SELECT email, auth_method, login_id, password_salt, password_digest, auth_generation, oauth_provider, oauth_subject
@@ -70,8 +100,12 @@ export async function checkOwnerLoginRequest(request, env, context, url) {
   const oauth = route.startsWith("/auth/");
   const provider = oauth ? route.slice("/auth/".length) : null;
   const administrator = env.ACCESS_OWNER_EMAIL?.trim().toLowerCase();
-  if (oauth && provider !== "cloudflare" && !providers.some(({ key }) => key === provider)) return empty(404);
-  if (route === "/setup" || oauth || route === "/mcp" || route.startsWith("/api/")) {
+  if (standalone) {
+    if (oauth || route === "/mcp" || route.startsWith("/api/")) return empty(404);
+    if (route === "/setup") return owner ? empty(404) : handleSetup(request, env, url, "", [], locale, true);
+    if (owner && owner.auth_method !== "password") return empty(403);
+  } else if (route === "/setup" || oauth || route === "/mcp" || route.startsWith("/api/")) {
+    if (oauth && provider !== "cloudflare" && !providers.some(({ key }) => key === provider)) return empty(404);
     if (route === "/setup" && owner) return empty(404);
     const identity = await context.access?.getIdentity();
     const email = identity?.email?.trim().toLowerCase();
@@ -134,7 +168,7 @@ async function handleOAuthLogin(request, env, url, owner, selected, locale) {
       && (await readTicket(request, env, loginIntentName))?.[1] === owner.auth_generation) {
     return oauthNavigationPage(locale, selected);
   }
-  return authenticationPage("MitamaPokkeにログイン", `
+  return authenticationPage("MITAMA POKKEにログイン", `
     <form class="auth-form" method="post" action="${share ? "/login?share=1" : "/login"}">
       ${oauthButton(selected.key, translate(locale, "{provider}でログイン", { provider: selected.label }))}
     </form>`, { script: rememberLinkedDocument(url), locale });
@@ -175,7 +209,7 @@ function checkMcpOwner(env, owner, identity, email, administrator) {
 }
 
 // コードを確認した後だけ、方式を選ぶフォームに進める。
-async function handleSetup(request, env, url, email, providers, locale) {
+async function handleSetup(request, env, url, email, providers, locale, standalone = false) {
   const state = await env.DB.prepare("SELECT reset_digest FROM instance_setup WHERE singleton = 1").first();
   if (!state) return empty(404);
   const reset = state.reset_digest;
@@ -183,36 +217,59 @@ async function handleSetup(request, env, url, email, providers, locale) {
   const administrator = await sign(env, "setup-owner", email);
   const salt = ticket?.[1] === reset && ticket[4] === administrator ? ticket[2] : null;
   if (request.method === "GET") {
-    if (!salt) return codePage(locale);
+    if (!salt) return codePage(locale, "", 200, standalone);
     const selected = providers.find(({ key }) => key === ticket[3]);
     if (url.searchParams.get("oauth") === "1" && selected) return oauthNavigationPage(locale, selected);
-    return choicePage(locale, salt, providers);
+    return choicePage(locale, salt, providers, "", standalone);
   }
   if (request.method !== "POST") return empty(405);
   const form = await readForm(request, url);
   if (form.has("code")) {
     const code = form.get("code").trim();
     const expected = reset ?? env.INITIAL_SETUP_CODE;
-    if (!hex64.test(code) || !hex64.test(expected ?? "")) return codePage(locale, true);
-    const received = reset === null ? code : new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(code))).toHex();
-    if (!crypto.subtle.timingSafeEqual(encoder.encode(received), encoder.encode(expected))) return codePage(locale, true);
+    const attempt = standalone ? await takeOwnerAttempt(request, env, "setup-source") : null;
+    if (attempt?.limited) return codePage(locale, "しばらく待ってから初期設定をやり直してください。", 429, standalone);
+    if (!await matchesSetupCode(code, expected, reset, standalone)) {
+      return codePage(locale, "初期設定コードを確認してください。", 403, standalone);
+    }
+    if (attempt) await clearOwnerAttempt(env, attempt);
     return redirect("/setup", await issueTicket(env, ticketName, 900, reset, randomHex(16), null, administrator));
   }
-  if (!salt) return codePage(locale, true);
+  if (!salt) return codePage(locale, "初期設定コードを確認してください。", 403, standalone);
   const method = form.get("method");
   if (providers.some(({ key }) => key === method)) {
     return redirect("/setup?oauth=1", await issueTicket(env, ticketName, 900, reset, salt, method, administrator));
   }
-  if (method !== "cloudflare" && method !== "password") return choicePage(locale, salt, providers, "ログイン方法を選んでください。");
+  if (method !== "password" && (standalone || method !== "cloudflare")) {
+    return choicePage(locale, salt, providers, "ログイン方法を選んでください。", standalone);
+  }
   const id = method === "password" ? form.get("login_id")?.trim() : null;
   const verifier = form.get("verifier");
   if (method === "password" && (!loginPattern.test(id ?? "") || !hex64.test(verifier ?? ""))) {
-    return choicePage(locale, salt, providers, "IDとパスワードを確認してください。");
+    return choicePage(locale, salt, providers, "IDとパスワードを確認してください。", standalone);
   }
 
   const passwordSalt = method === "password" ? salt : null;
   const digest = passwordSalt ? await sign(env, "password", JSON.stringify([id, salt, verifier])) : null;
   return registerOwner(env, { email, method, id, passwordSalt, digest, reset });
+}
+
+// デプロイ画面で指定するコードは、長い文字列を秘密として扱う。
+function validStandaloneCode(value) {
+  return typeof value === "string" && value.length >= 20 && value.length <= 64 && value.trim() === value;
+}
+
+// 初回コードと再発行コードを、長さが固定された値で照合する。
+async function matchesSetupCode(code, expected, reset, standalone) {
+  if (standalone && reset === null) {
+    if (!validStandaloneCode(code) || !validStandaloneCode(expected)) return false;
+    const received = await crypto.subtle.digest("SHA-256", encoder.encode(code));
+    const configured = await crypto.subtle.digest("SHA-256", encoder.encode(expected));
+    return crypto.subtle.timingSafeEqual(received, configured);
+  }
+  if (!hex64.test(code) || !hex64.test(expected ?? "")) return false;
+  const received = reset === null ? code : new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(code))).toHex();
+  return crypto.subtle.timingSafeEqual(encoder.encode(received), encoder.encode(expected));
 }
 
 // Accessが検証した連携先を、初期設定のチケットまたは登録済みのIDと照合する。
@@ -285,7 +342,20 @@ async function handlePasswordLogin(request, env, url, owner, locale) {
   if (request.method === "GET") return loginPage(locale, owner.password_salt, "", 200, rememberLinkedDocument(url), share);
   if (request.method !== "POST") return empty(405);
   const form = await readForm(request, url);
-  const source = await sign(env, "login-source", request.headers.get("cf-connecting-ip") ?? "unknown");
+  const attempt = await takeOwnerAttempt(request, env, "login-source");
+  if (attempt.limited) return loginPage(locale, owner.password_salt, "しばらく待ってからログインしてください。", 429, "", share);
+  const id = form.get("login_id")?.trim();
+  const verifier = form.get("verifier");
+  const matches = loginPattern.test(id ?? "") && hex64.test(verifier ?? "") && hex64.test(owner.password_digest ?? "")
+    && await verify(env, "password", JSON.stringify([id, owner.password_salt, verifier]), owner.password_digest);
+  if (!matches || id !== owner.login_id) return loginPage(locale, owner.password_salt, "IDまたはパスワードを確認してください。", 401, "", share);
+  await clearOwnerAttempt(env, attempt);
+  return finishLogin(env, owner.auth_generation, undefined, share);
+}
+
+// IPアドレスの平文を残さず、初期コードとパスワードの試行を別に数える。
+async function takeOwnerAttempt(request, env, purpose) {
+  const source = await sign(env, purpose, request.headers.get("cf-connecting-ip") ?? "unknown");
   const window = Math.floor(Date.now() / 60000);
   const [, attempt] = await env.DB.batch([
     env.DB.prepare("DELETE FROM owner_login_attempts WHERE window < ?").bind(window),
@@ -294,14 +364,12 @@ async function handlePasswordLogin(request, env, url, owner, locale) {
       ON CONFLICT (source) DO UPDATE SET count = min(count + 1, 6) RETURNING count
     `).bind(source, window),
   ]);
-  if (attempt.results[0].count > 5) return loginPage(locale, owner.password_salt, "しばらく待ってからログインしてください。", 429, "", share);
-  const id = form.get("login_id")?.trim();
-  const verifier = form.get("verifier");
-  const matches = loginPattern.test(id ?? "") && hex64.test(verifier ?? "") && hex64.test(owner.password_digest ?? "")
-    && await verify(env, "password", JSON.stringify([id, owner.password_salt, verifier]), owner.password_digest);
-  if (!matches || id !== owner.login_id) return loginPage(locale, owner.password_salt, "IDまたはパスワードを確認してください。", 401, "", share);
-  await env.DB.prepare("DELETE FROM owner_login_attempts WHERE source = ? AND window = ?").bind(source, window).run();
-  return finishLogin(env, owner.auth_generation, undefined, share);
+  return { source, window, limited: attempt.results[0].count > 5 };
+}
+
+// 認証に成功した送信元の、その時間帯の試行回数を消す。
+function clearOwnerAttempt(env, { source, window }) {
+  return env.DB.prepare("DELETE FROM owner_login_attempts WHERE source = ? AND window = ?").bind(source, window).run();
 }
 
 // リセット後の所有者登録に古いセッションを引き継がない。
@@ -310,7 +378,7 @@ async function finishLogin(env, generation, clearTicket, share = false) {
     cookieHeader(loginIntentName, "", 0), clearTicket);
 }
 
-// Cloudflareのセッション終了に進む前に、MitamaPokkeのCookieを破棄する。
+// Cloudflareのセッション終了に進む前に、MITAMA POKKEのCookieを破棄する。
 function logout(request, url) {
   if (request.method !== "POST") return empty(405);
   if (request.headers.get("origin") !== url.origin) return empty(403);
@@ -338,7 +406,7 @@ async function readTicket(request, env, name) {
   return value[0] > Math.floor(Date.now() / 1000) ? value : null;
 }
 
-// HMAC鍵はD1に保存せず、Workerのシークレットから読み込む。
+// Access版のシークレットまたはボタン版の環境専用鍵を使う。
 function signingKey(env) {
   return crypto.subtle.importKey("raw", Uint8Array.fromHex(env.WEB_AUTH_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
 }
@@ -385,17 +453,22 @@ function empty(status) {
 }
 
 // 初期設定コードを受け取る画面を返す。
-function codePage(locale, invalid = false) {
-  return authenticationPage("MitamaPokkeの初期設定", `
+function codePage(locale, error = "", status = 200, standalone = false) {
+  return authenticationPage("MITAMA POKKEの初期設定", `
     <form class="auth-form" method="post" action="/setup">
       <label for="code">${translate(locale, "初期設定コード")}</label>
-      <input id="code" name="code" type="password" autocomplete="off" maxlength="64" required>
+      <input id="code" name="code" type="password" autocomplete="off" ${standalone ? 'minlength="20" ' : ""}maxlength="64" required>
       <button class="primary">${translate(locale, "次へ")}</button>
-    </form>`, { locale, error: invalid ? "初期設定コードを確認してください。" : "", status: invalid ? 403 : 200 });
+    </form>`, { locale, error, status });
 }
 
 // 登録済みのOAuthと専用ID・パスワードを、同じ画面から選べるようにする。
-function choicePage(locale, salt, providers, error = "") {
+function choicePage(locale, salt, providers, error = "", standalone = false) {
+  if (standalone) {
+    return authenticationPage("IDとパスワードを登録", passwordForm(locale, "/setup", salt, true), {
+      locale, error, status: error ? 400 : 200, script: credentialScript(locale),
+    });
+  }
   return authenticationPage("ログイン方法を選ぶ", `
     <form class="auth-form" method="post" action="/setup">
       ${oauthButton("cloudflare", translate(locale, "Cloudflareアカウントでログイン（OAuth）"))}
@@ -443,7 +516,7 @@ function oauthNavigationPage(locale, { key, label }) {
 
 // 専用ID・パスワードのログイン画面を返す。
 function loginPage(locale, salt, error = "", status = 200, linkedDocument = "", share = false) {
-  return authenticationPage("MitamaPokkeにログイン", passwordForm(locale, share ? "/login?share=1" : "/login", salt, false), {
+  return authenticationPage("MITAMA POKKEにログイン", passwordForm(locale, share ? "/login?share=1" : "/login", salt, false), {
     locale, error, status, script: linkedDocument + "\n" + credentialScript(locale),
   });
 }

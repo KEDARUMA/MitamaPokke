@@ -1,0 +1,16 @@
+# それぞれ別のランダムな値を使う。openssl rand -hex 32 で生成できる。
+POC_API_TOKEN=
+DOWNLOAD_SIGNING_KEY=
+# 認証付きのWeb画面を使う場合だけ、MCPとは別のランダムな値を設定する。
+WEB_UI_TOKEN=
+# iPhoneの共有ショートカットを使う場合だけ、登録専用のランダムな値を設定する。
+SHARE_INGEST_TOKEN=
+# ChatGPT側の配信ホストを確認した場合だけ、完全一致するホスト名を追記する。
+FILE_DOWNLOAD_HOSTS=files.oaiusercontent.com,sdmntprjapaneast.oaiusercontent.com
+
+# 意味検索を有効にする場合だけ、個人Cloudflareアカウントの情報を設定する。
+WORKERS_AI_ACCOUNT_ID=
+WORKERS_AI_API_TOKEN=
+
+# PDF・Excelの読み取りを有効にする場合だけ、別のランダムな値を設定する。
+DOCUMENT_API_TOKEN=

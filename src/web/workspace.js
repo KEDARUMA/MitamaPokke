@@ -104,6 +104,7 @@ export function startWorkspace() {
   const semanticEnabled = document.body.dataset.semantic === "true";
   const requireToken = document.body.dataset.requireToken === "true";
   const accessAuth = document.body.dataset.accessAuth === "true";
+  const standaloneOwner = document.body.dataset.standaloneOwner === "true";
   const apiPrefix = document.body.dataset.webApiPrefix ?? "";
   const uploadLimit = Number(document.body.dataset.uploadLimit) || Infinity;
   // 小さな添付はメモのフォームに含め、大きな添付は先に分割送信する。
@@ -2496,7 +2497,7 @@ export function startWorkspace() {
   const sharePlatform = navigator.userAgentData?.platform;
   const useShareComposer = sharePlatform === "Windows" || sharePlatform === "Android"
     || /\b(?:Windows NT|Android)\b/.test(navigator.userAgent);
-  const showReceivedShare = setupShareInbox({
+  const showReceivedShare = standaloneOwner ? undefined : setupShareInbox({
     request, onSaved: refreshDocumentResults, showStatus, openDraft: useShareComposer ? openBrowserShare : undefined,
   });
   element("preview-label").hidden = requireToken || accessAuth;
@@ -2550,6 +2551,10 @@ export function startWorkspace() {
         try {
           const response = await fetch("/logout", { method: "POST", mode: "same-origin", cache: "no-store" });
           if (!response.ok) throw new Error(t("ログアウトできませんでした。もう一度お試しください。"));
+          if (standaloneOwner) {
+            location.replace("/login");
+            return;
+          }
           const accessLogout = new URL("/cdn-cgi/access/logout", location.origin);
           accessLogout.searchParams.set("returnTo", new URL("/login", location.origin).href);
           location.replace(accessLogout.href);

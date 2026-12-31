@@ -3,7 +3,7 @@ import {
   originalId, readBounded, readOriginal, saveOriginal,
 } from "./originals.js";
 import { checkAccessRequest, usesCloudflareAccess } from "./access-auth.js";
-import { checkOwnerLoginRequest, usesOwnerLogin } from "./owner-login.js";
+import { checkOwnerLoginRequest, usesOwnerLogin, usesStandaloneOwnerLogin, withStandaloneOwnerKeys } from "./owner-login.js";
 import { webOAuthIcons } from "./web-oauth-icons.js";
 import { findIndexedText, validateSearchQuery } from "./text-index.js";
 import { consumeMediaIndexQueue, findSemanticOriginals } from "./semantic-index.js";
@@ -42,8 +42,8 @@ import buildVersion from "../dist/web/build-version.txt";
 // ホーム画面に追加するときのアプリ名、表示形式、アイコンを配信する。
 const webAppManifest = {
   id: "/",
-  name: "MitamaPokke",
-  short_name: "MitamaPokke",
+  name: "MITAMA POKKE",
+  short_name: "MITAMA POKKE",
   start_url: "/",
   scope: "/",
   display: "standalone",
@@ -168,7 +168,7 @@ const TOOLS = [
   {
     name: "trash_note",
     title: "メモをゴミ箱へ移す",
-    description: "ユーザーが削除を指定したメモ一件をゴミ箱へ移します。メモの原本IDを指定してください。タイトルだけ指定されたときは検索で対象を特定し、複数候補があればユーザーに確認してください。移動したメモはMitamaPokke Webのゴミ箱から復元できます。",
+    description: "ユーザーが削除を指定したメモ一件をゴミ箱へ移します。メモの原本IDを指定してください。タイトルだけ指定されたときは検索で対象を特定し、複数候補があればユーザーに確認してください。移動したメモはMITAMA POKKEのWeb版のゴミ箱から復元できます。",
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: "object",
@@ -276,6 +276,7 @@ function serveWebUi(env, url, requireToken, accessMode = false, locale = "en") {
     .replace("WEB_UI_UPLOAD_LIMIT", String(webUploadLimit(env) ?? ""))
     .replace("WEB_UI_REQUIRE_TOKEN", String(requireToken))
     .replace("WEB_UI_ACCESS_AUTH", String(accessMode))
+    .replace("WEB_UI_STANDALONE_OWNER", String(usesStandaloneOwnerLogin(env)))
     .replace("WEB_UI_API_PREFIX", usesOwnerLogin(env) ? "/web" : "")
     .replace("WEB_UI_CONTENT_VISIBILITY", requireToken ? " hidden" : "");
   return new Response(html, {
@@ -466,7 +467,7 @@ async function handleMcp(request, env, context, url, accessMode) {
       return reply({
         protocolVersion: MCP_VERSION,
         capabilities,
-        serverInfo: { name: "MitamaPokke", version: "0.1.0" },
+        serverInfo: { name: "MitamaPokke", title: "MITAMA POKKE", version: "0.1.0" },
       });
     case "ping":
       return reply({});
@@ -568,9 +569,11 @@ export default {
     const shortcutLocale = url.pathname === "/api/share/iphone" && request.method === "POST"
       ? supportedLocale(request.headers.get("X-Mitamapokke-Locale")) : undefined;
     try {
+      const standaloneOwner = usesStandaloneOwnerLogin(env);
       const id = url.pathname.slice("/files/".length);
       if ((request.method === "GET" || (request.method === "HEAD" && url.searchParams.get("preview") === "1"))
           && url.pathname.startsWith("/files/") && DOCUMENT_ID.test(id)) {
+        if (standaloneOwner) env = await withStandaloneOwnerKeys(env);
         return await downloadOriginal(env, url, id, request);
       }
       // ウィジェットのコードとPDFの描画用データを、会話内の別オリジンから読み込めるようにする。
@@ -586,8 +589,8 @@ export default {
       const accessMode = usesCloudflareAccess(env);
       const ownerLogin = usesOwnerLogin(env);
       // インストール情報と共有受信用コードは、ブラウザーのログイン前から取得できる。
-      const webAvailable = accessMode || localPreviewEnabled(env, url) || webUiEnabled(env, url);
-      const shareAvailable = url.protocol === "https:" || url.hostname === "127.0.0.1";
+      const webAvailable = accessMode || ownerLogin || localPreviewEnabled(env, url) || webUiEnabled(env, url);
+      const shareAvailable = !standaloneOwner && (url.protocol === "https:" || url.hostname === "127.0.0.1");
       if (request.method === "GET" && url.pathname === "/manifest.webmanifest" && webAvailable) {
         const manifest = { ...webAppManifest, lang: locale, ...(shareAvailable && { share_target: webAppShareTarget }) };
         return Response.json(manifest, { headers: {
@@ -621,7 +624,7 @@ export default {
       // Apple端末の共有入口はAccessと登録専用トークンの両方で保護する。
       if (request.method === "POST" && url.pathname === "/api/share/iphone" && accessMode && url.protocol === "https:") {
         if (!context.access || !matchesBearer(request, env.IPHONE_SHARE_INGEST_TOKEN)) {
-          return Response.json({ error: translateError(shortcutLocale, "ミタマポッケに送る認証情報を確認してください。") }, {
+          return Response.json({ error: translateError(shortcutLocale, "MITAMA POKKEに送る認証情報を確認してください。") }, {
             status: 401, headers: { "cache-control": "no-store" },
           });
         }
@@ -635,7 +638,7 @@ export default {
         return Response.json({ id: result.note.key, ...statuses }, { status: 201, headers });
       }
       // ログイン前のページにも、本体と共通のスタイルとロゴを配信する。
-      if (accessMode && request.method === "GET") {
+      if ((accessMode || ownerLogin) && request.method === "GET") {
         if (url.pathname === "/ui.css") return new Response(webStyles, {
           headers: { "content-type": "text/css; charset=utf-8", "cache-control": "no-cache", "x-content-type-options": "nosniff" },
         });
@@ -655,6 +658,7 @@ export default {
         });
       }
       if (ownerLogin) {
+        if (standaloneOwner) env = await withStandaloneOwnerKeys(env);
         const denied = await checkOwnerLoginRequest(request, env, context, url);
         if (denied) return denied;
         // ブラウザー専用APIの認証を確認した後に、外部APIと同じ処理へ渡す。
@@ -679,10 +683,10 @@ export default {
         } });
       }
       if (request.method === "GET" && url.pathname === "/") {
-        if (accessMode) return serveWebUi(env, url, false, true, locale);
+        if (accessMode || ownerLogin) return serveWebUi(env, url, false, true, locale);
         if (localPreviewEnabled(env, url)) return serveWebUi(env, url, false, false, locale);
         if (webUiEnabled(env, url)) return serveWebUi(env, url, true, false, locale);
-        return new Response("MitamaPokke — 添付ファイル登録の検証環境\n", {
+        return new Response("MITAMA POKKE — 添付ファイル登録の検証環境\n", {
           headers: { "content-type": "text/plain; charset=utf-8" },
         });
       }
@@ -692,7 +696,7 @@ export default {
         }
         return await handleMcp(request, env, context, url, accessMode);
       }
-      const httpAuthorized = accessMode || authorizedHttpApi(request, env, url);
+      const httpAuthorized = accessMode || ownerLogin || authorizedHttpApi(request, env, url);
       if (request.method === "POST" && url.pathname === "/api/share" && shareAvailable) {
         const shortcutAuthorized = !accessMode && url.protocol === "https:" && matchesBearer(request, env.SHARE_INGEST_TOKEN);
         if (!shortcutAuthorized && !httpAuthorized) return new Response(null, { status: 401 });

@@ -170,7 +170,7 @@ function Header({ sidebarOpen, onToggleSidebar }) {
             aria-expanded={sidebarOpen} onPress={onToggleSidebar}>
             <svg className="ui-icon" aria-hidden="true" focusable="false"><use href="#icon-sidebar" /></svg>
           </Button>
-          <span className="brand" role="img" aria-label="MitamaPokke">
+          <span className="brand" role="img" aria-label="MITAMA POKKE">
             <span className="brand-icon" aria-hidden="true" dangerouslySetInnerHTML={{ __html: brandIcon }} />
             <span className="brand-divider" aria-hidden="true" />
             <span className="brand-wordmark" aria-hidden="true">

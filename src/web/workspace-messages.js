@@ -233,11 +233,11 @@ OneNoteの元セクションをダウンロード|Download original OneNote sect
 共有された内容を保存しました。検索できます。|Shared content saved and searchable.|已保存分享的内容，可以搜索。|शेयर की गई सामग्री सेव हो गई और उसे खोज सकते हैं।|Contenido compartido guardado y disponible para buscar.
 共有された内容を保存しました。検索状況は各資料を開いて確認できます。|Shared content saved. Open each item to check its search status.|已保存分享的内容。打开各项资料可查看搜索状态。|शेयर की गई सामग्री सेव हो गई। खोज की स्थिति जानने के लिए हर आइटम खोलें।|Contenido compartido guardado. Abre cada elemento para ver su estado de búsqueda.
 共有された内容がありません。|There is no shared content.|没有分享的内容。|शेयर की गई कोई सामग्री नहीं है।|No hay contenido compartido.
-共有を受け取れませんでした。ミタマポッケを開いてからもう一度共有してください。|Could not receive the share. Open MitamaPokke and share it again.|未能接收分享。请打开 MitamaPokke 后重新分享。|शेयर की गई सामग्री नहीं मिली। MitamaPokke खोलकर फिर शेयर करें।|No se pudo recibir el contenido. Abre MitamaPokke y vuelve a compartirlo.
+共有を受け取れませんでした。MITAMA POKKEを開いてからもう一度共有してください。|Could not receive the share. Open MITAMA POKKE and share it again.|未能接收分享。请打开 MITAMA POKKE 后重新分享。|शेयर की गई सामग्री नहीं मिली। MITAMA POKKE खोलकर फिर शेयर करें।|No se pudo recibir el contenido. Abre MITAMA POKKE y vuelve a compartirlo.
 この共有はすでに処理済みか、有効期限が切れています。|This share has already been handled or has expired.|此分享已处理或已过期。|इस शेयर पर पहले ही कार्रवाई हो चुकी है या इसकी समय सीमा खत्म हो गई है।|El contenido compartido ya se procesó o ha caducado.
 ログイン方法を確認してください|Check your sign-in method|请检查登录方式|साइन इन करने का तरीका जाँचें|Comprueba el método de inicio de sesión
 選択したログイン方法をCloudflare Accessで確認するか、初期設定をリセットしてください。|Check your selected sign-in method in Cloudflare Access or reset the setup.|请在 Cloudflare Access 中检查所选的登录方式，或重置初始设置。|Cloudflare Access में चुना गया साइन-इन तरीका जाँचें या सेटअप रीसेट करें।|Comprueba en Cloudflare Access el método elegido o restablece la configuración.
-MitamaPokkeにログイン|Sign in to MitamaPokke|登录 MitamaPokke|MitamaPokke में साइन इन करें|Iniciar sesión en MitamaPokke
+MITAMA POKKEにログイン|Sign in to MITAMA POKKE|登录 MITAMA POKKE|MITAMA POKKE में साइन इन करें|Iniciar sesión en MITAMA POKKE
 {provider}でログイン|Sign in with {provider}|使用 {provider} 登录|{provider} से साइन इन करें|Iniciar sesión con {provider}
 ログイン方法を選んでください。|Choose a sign-in method.|请选择登录方式。|साइन इन करने का तरीका चुनें।|Elige un método de inicio de sesión.
 IDとパスワードを確認してください。|Check your ID and password.|请检查 ID 和密码。|अपना आईडी और पासवर्ड जाँचें।|Comprueba tu ID y contraseña.
@@ -248,8 +248,10 @@ IDとパスワードを確認してください。|Check your ID and password.|�
 IDまたはパスワードを確認してください。|Check your ID or password.|请检查 ID 或密码。|अपना आईडी या पासवर्ड जाँचें।|Comprueba tu ID o contraseña.
 同じページから入力してください。|Submit your entry from the same page.|请在同一页面提交。|उसी पेज से जानकारी भेजें।|Envía los datos desde la misma página.
 フォームから送信してください。|Submit using the form.|请通过表单提交。|फ़ॉर्म से जानकारी भेजें।|Envía los datos con el formulario.
-MitamaPokkeの初期設定|Set up MitamaPokke|设置 MitamaPokke|MitamaPokke सेट अप करें|Configurar MitamaPokke
+MITAMA POKKEの初期設定|Set up MITAMA POKKE|设置 MITAMA POKKE|MITAMA POKKE सेट अप करें|Configurar MITAMA POKKE
 初期設定コード|Setup code|初始设置代码|सेटअप कोड|Código de configuración
+Cloudflareのシークレットに20〜64文字の初期設定コードを設定してください。|Set a 20- to 64-character setup code in your Cloudflare Worker secrets.|请在 Cloudflare Worker 的密钥中设置一个 20 至 64 个字符的设置代码。|Cloudflare Worker के सीक्रेट में 20 से 64 अक्षरों का सेटअप कोड सेट करें।|Configura un código de 20 a 64 caracteres en los secretos de tu Worker de Cloudflare.
+しばらく待ってから初期設定をやり直してください。|Wait a moment and try setup again.|请稍后重试设置。|थोड़ी देर बाद फिर से सेटअप करें।|Espera un momento y vuelve a intentar la configuración.
 初期設定コードを確認してください。|Check the setup code.|请检查初始设置代码。|सेटअप कोड जाँचें।|Comprueba el código de configuración.
 設定を完了する|Finish setup|完成设置|सेटअप पूरा करें|Finalizar la configuración
 ログイン方法を選ぶ|Choose how to sign in|选择登录方式|साइन इन करने का तरीका चुनें|Elegir un método de inicio de sesión
@@ -274,5 +276,5 @@ Cloudflareの設定ガイド|Cloudflare setup guide|Cloudflare 设置指南|Clou
 共有画像|Shared image|分享的图片|शेयर की गई इमेज|Imagen compartida
 共有ファイル|Shared file|分享的文件|शेयर की गई फ़ाइल|Archivo compartido
 共有メモを開くにはログインしてください。|Sign in to open the shared note.|登录后即可打开分享的笔记。|शेयर किया गया नोट खोलने के लिए साइन इन करें।|Inicia sesión para abrir la nota compartida.
-ミタマポッケにログインしてから共有メニューを開き直してください。|Sign in to MitamaPokke and reopen the share menu.|请登录 MitamaPokke，然后重新打开分享菜单。|MitamaPokke में साइन इन करें और शेयर मेन्यू फिर खोलें।|Inicia sesión en MitamaPokke y vuelve a abrir el menú Compartir.
+MITAMA POKKEにログインしてから共有メニューを開き直してください。|Sign in to MITAMA POKKE and reopen the share menu.|请登录 MITAMA POKKE，然后重新打开分享菜单。|MITAMA POKKE में साइन इन करें और शेयर मेन्यू फिर खोलें।|Inicia sesión en MITAMA POKKE y vuelve a abrir el menú Compartir.
 `.trim().split("\n").map((line) => line.split("|"));

@@ -9,7 +9,7 @@ export function authenticationPage(title, content, { error = "", status = 200, s
 <title>MITAMA POKKE</title><link rel="stylesheet" href="/ui.css"></head>
 <body class="auth-page">
   <header class="site-header"><div class="header-inner">
-    <span class="brand" role="img" aria-label="MitamaPokke">
+    <span class="brand" role="img" aria-label="MITAMA POKKE">
       <img class="brand-icon" src="/app-icons/icon-192.png" alt="">
       <span class="brand-divider" aria-hidden="true"></span>
       <span class="brand-wordmark" aria-hidden="true"><span>MITAMA</span><span>POKKE</span></span>

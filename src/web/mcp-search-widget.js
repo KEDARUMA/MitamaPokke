@@ -64,7 +64,7 @@ updateLanguage(initialLocale);
 // 結果の共通カードと、見出しとして読み上げる名前を揃える。
 function updateLanguage(locale) {
   document.documentElement.lang = locale;
-  document.title = t("MitamaPokkeの検索結果");
+  document.title = t("MITAMA POKKEの検索結果");
   resultsElement.setAttribute("aria-label", t("検索結果"));
   languageSelect.setAttribute("aria-label", t("表示言語"));
 }
@@ -297,7 +297,7 @@ window.addEventListener("message", ({ source, data }) => {
 });
 new ResizeObserver(reportSize).observe(widgetElement);
 send("ui/initialize", {
-  appInfo: { name: t("MitamaPokkeの検索結果"), version: "1.0.0" },
+  appInfo: { name: t("MITAMA POKKEの検索結果"), version: "1.0.0" },
   appCapabilities: { availableDisplayModes: ["inline"] },
   protocolVersion: "2026-01-26",
 }, initializeId);

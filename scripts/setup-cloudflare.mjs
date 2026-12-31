@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs, stripVTControlCharacters, styleText } from "node:util";
 import { webOAuthProviders } from "../src/web-oauth-providers.js";
 import { languages } from "../src/locale.js";
-import { checkIphoneSigning, setupIphoneSharing, verifyIphoneShareOrigin } from "./setup-iphone-sharing.mjs";
+import { checkIphoneSigning, setupIphoneSharing, verifyIphoneShareOrigin as verifyWorkerOrigin } from "./setup-iphone-sharing.mjs";
 
 // セットアップ用の設定とシークレットは既存のWrangler設定から独立させる。
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -424,28 +424,52 @@ async function provisionData() {
     await waitForPropagation(hasMetadata, "Vectorizeのメタデータ索引", "the Vectorize metadata index");
   }
   section("🗄️", "D1マイグレーション", "Apply D1 migrations");
-  console.log(message("アプリに必要なテーブルを準備します。", "Preparing the database tables MitamaPokke needs."));
+  console.log(message("アプリに必要なテーブルを準備します。", "Preparing the database tables MITAMA POKKE needs."));
   cfCommand(["d1", "migrations", "apply", database.uuid, "--dir", join(root, "migrations")]);
   state.databaseId = database.uuid;
   saveState();
 }
 
+// 再実行では現在のビルド成果物を前回の配信内容と照合する。
+async function buildWorker() {
+  section("🛠️", "MITAMA POKKEのビルド", "Build MITAMA POKKE");
+  const built = await runInTerminal(process.platform === "win32" ? "npm.cmd" : "npm", ["run", "build"], {
+    cwd: root, shell: process.platform === "win32",
+  });
+  if (!built) throw new Error(message("MITAMA POKKEのビルドが完了しませんでした。", "The MITAMA POKKE build failed."));
+  const file = join(root, "dist", "server", "index.js");
+  return { file, digest: createHash("sha256").update(readFileSync(file)).digest("hex") };
+}
+
+// 単一のバージョンが配信中のときだけ、前回のデプロイとの同一性を判定する。
+function activeWorkerVersion() {
+  const [deployment] = items(cfCommand(["workers", "deployments", "list", "--worker", state.name]), "deployments");
+  const versions = deployment?.versions;
+  const [version] = Array.isArray(versions) ? versions : [];
+  return versions?.length === 1 && version?.percentage === 100 && typeof version.version_id === "string"
+    ? version.version_id : null;
+}
+
+// 公開済みのD1にも、Workerの変更と独立して未適用の移行を適用する。
+function updateExistingDatabase() {
+  const args = [state.databaseId, "--dir", join(root, "migrations")];
+  const pending = items(cfCommand(["d1", "migrations", "list", ...args]), "migrations");
+  if (!pending.length) return;
+  section("🗄️", "既存データベースの更新", "Update the existing database");
+  cfCommand(["d1", "migrations", "apply", ...args]);
+}
+
 // 現行のビルド成果物を使い、Workers AIはデプロイ先のバインディングで接続する。
-async function deployWorker(providers, cloudflareId) {
+async function deployWorker(providers, cloudflareId, bundle, previousVersion = null) {
   section("📥", "インポート用キューの準備", "Prepare the import queue");
   const queueName = state.name + "-imports";
   const queues = items(cfCommand(["queues", "list", "--name", queueName]), "queues");
   if (!queues.some(({ queue_name: name }) => name === queueName)) {
     cfCommand(["queues", "create", ...body({ queue_name: queueName, settings: { message_retention_period: 86400 } })]);
   }
-  section("🛠️", "MitamaPokkeのビルド", "Build MitamaPokke");
   const { accountId, name, databaseId } = state;
   const mcpOAuthIdps = Object.fromEntries([["cloudflare", cloudflareId], ...providers.map(({ key, id }) => [key, id])]);
-  const built = await runInTerminal(process.platform === "win32" ? "npm.cmd" : "npm", ["run", "build"], {
-    cwd: root, shell: process.platform === "win32",
-  });
-  if (!built) throw new Error(message("MitamaPokkeのビルドが完了しませんでした。", "The MitamaPokke build failed."));
-  copyFileSync(join(root, "dist", "server", "index.js"), join(directory, "worker.mjs"));
+  copyFileSync(bundle.file, join(directory, "worker.mjs"));
   const { devDependencies: { wrangler } } = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
   writeFileSync(join(directory, "package.json"), JSON.stringify({ private: true, type: "module", devDependencies: { wrangler } }) + "\n");
   const modules = join(directory, "node_modules");
@@ -511,10 +535,18 @@ export default defineConfig({
   const worker = cfCommand(["workers", "get", name]);
   const url = worker?.subdomain?.url;
   const host = URL.canParse(url) ? new URL(url) : null;
-  if (!host || host.protocol !== "https:" || !host.hostname.startsWith(name + ".") || !host.hostname.endsWith(".workers.dev")) {
+  if (!host || host.protocol !== "https:" || !host.hostname.startsWith(name + ".") || !host.hostname.endsWith(".workers.dev")
+      || (state.host && host.hostname !== state.host)) {
     throw new Error(message("デプロイしたWorkerの公開URLを確認できません。", "Could not verify the deployed Worker's public URL."));
   }
+  let version;
+  await waitForPropagation(() => {
+    version = activeWorkerVersion();
+    return Boolean(version && version !== previousVersion);
+  }, "Workerの新しいバージョン", "the new Worker version");
   state.host = host.hostname;
+  state.workerVersion = version;
+  state.workerBuildDigest = bundle.digest;
   state.ownerLoginDeployed = true;
   state.ownerOAuthLinkingDeployed = true;
   state.backgroundImportsDeployed = true;
@@ -828,7 +860,7 @@ async function showSetup(status, configureMcp) {
     if (rows?.length !== 1) throw new Error(message("初期設定コードを再発行できませんでした。", "Could not reissue the setup code."));
   }
   const needsSetup = Boolean(code) || status.provider === null;
-  section("🎉", "MitamaPokkeを開く", "Open MitamaPokke");
+  section("🎉", "MITAMA POKKEを開く", "Open MITAMA POKKE");
   if (needsSetup) {
     if (!code && status.reset_pending) {
       console.log(message(
@@ -918,23 +950,27 @@ try {
   }
   saveState();
   childEnv.CLOUDFLARE_ACCOUNT_ID = await selectAccount();
-  if (options["iphone-share"] && state.host) verifyIphoneShareOrigin(state, cfCommand, language);
+  if (state.host) verifyWorkerOrigin(state, cfCommand, language);
   await checkRequirements();
   const identityProviders = items(cfCommand(["zero-trust", "identity-providers", "list"]), "identityProviders");
   const cloudflareProvider = cloudflareIdentityProvider(identityProviders);
   rememberLegacyWorkspace(identityProviders);
   const webProviders = configuredWebProviders(identityProviders);
   const currentProviderBindings = webProviders.map(({ key, id }) => [key, id]);
+  const bundle = await buildWorker();
   if (!state.host) {
     await provisionData();
-    await deployWorker(webProviders, cloudflareProvider.id);
-  } else if (!state.backgroundImportsDeployed || !state.libraryRevisionDeployed || !state.notePinsDeployed || !state.ownerOAuthLinkingDeployed
-      || state.mcpOAuthCloudflareId !== cloudflareProvider.id
+    await deployWorker(webProviders, cloudflareProvider.id, bundle);
+  } else {
+    const version = activeWorkerVersion();
+    updateExistingDatabase();
+    const workerChanged = !version || state.workerVersion !== version || state.workerBuildDigest !== bundle.digest;
+    const settingsChanged = !state.backgroundImportsDeployed || !state.libraryRevisionDeployed || !state.notePinsDeployed
+      || !state.ownerLoginDeployed || !state.ownerOAuthLinkingDeployed || state.mcpOAuthCloudflareId !== cloudflareProvider.id
       || (options["iphone-share"] && !state.iphoneSharingDeployed)
-      || JSON.stringify(state.webOAuthProviderBindings) !== JSON.stringify(currentProviderBindings)) {
-    section("🗄️", "既存データベースの更新", "Update the existing database");
-    cfCommand(["d1", "migrations", "apply", state.databaseId, "--dir", join(root, "migrations")]);
-    await deployWorker(webProviders, cloudflareProvider.id);
+      || JSON.stringify(state.webOAuthProviderBindings) !== JSON.stringify(currentProviderBindings);
+    if (workerChanged || settingsChanged) await deployWorker(webProviders, cloudflareProvider.id, bundle, version);
+    else console.log(message("Workerは現在のビルドと同じバージョンです。", "The active Worker matches the current build."));
   }
   section("🔒", "Cloudflare Accessの設定", "Configure Cloudflare Access");
   console.log(message("所有者だけがログインできるようにし、認証の設定を確認します。", "Restricting sign-in to the owner and verifying the authentication settings."));

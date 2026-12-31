@@ -7,7 +7,7 @@ import buildVersion from "../dist/web/build-version.txt";
 // 検索ツールとChatGPT内の表示を結び付けるMCPリソース。
 export const SEARCH_UI = {
   uri: "ui://mitamapokke/search-results-" + buildVersion + ".html",
-  name: "MitamaPokke search results",
+  name: "MITAMA POKKE search results",
   mimeType: "text/html;profile=mcp-app",
 };
 

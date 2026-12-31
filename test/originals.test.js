@@ -66,6 +66,7 @@ async function migrate(worker) {
     "0017_instance_setup_reset.sql", "0018_owner_login.sql", "0019_owner_oauth_provider.sql", "0020_expand_owner_oauth_providers.sql",
     "0021_link_owner_oauth_account.sql", "0022_background_import.sql", "0023_library_revision.sql", "0024_note_pins.sql",
     "0025_scene_match_time.sql", "0026_audio_search.sql", "0027_direct_media_search.sql",
+    "0028_standalone_owner_keys.sql",
   ]) {
     const sql = await readFile(new URL("../migrations/" + file, import.meta.url), "utf8");
     const statements = unstable_splitSqlQuery(sql);
@@ -257,6 +258,60 @@ test("Accessの本人確認と使い切りの初期設定でWeb・MCP・APIを�
   const library = await call("/api/library", { headers: access });
   assert.deepEqual((await library.json()).items.map((item) => item.id), [id]);
   assert.equal(await (await worker.dispatchFetch(downloadUrl)).text(), "署名付きの原本");
+});
+
+test("ボタン版は初期コードで所有者を一人だけ登録し、外部APIは公開しない", async (t) => {
+  const code = "test-only-setup-code-for-the-deploy-button";
+  const worker = new Miniflare(convertV4MiniflareOptions({
+    ...workerOptions,
+    bindings: { AUTH_MODE: "standalone-owner", INITIAL_SETUP_CODE: code },
+  }));
+  t.after(() => worker.dispose());
+  await migrate(worker);
+  const call = (path, options) => worker.dispatchFetch(base + path, { redirect: "manual", ...options });
+  const post = (path, fields, cookie) => call(path, {
+    method: "POST",
+    body: new URLSearchParams(fields),
+    headers: { origin: base, ...(cookie && { cookie }) },
+  });
+  const cookie = (response, name) => response.headers.getSetCookie().find((entry) => entry.startsWith(name + "="))?.split(";")[0];
+  const setupName = "__Host-mitamapokke-setup";
+  const sessionName = "__Host-mitamapokke-session";
+
+  assert.equal((await call("/")).headers.get("location"), "/setup");
+  assert.equal((await call("/web/api/library")).status, 401);
+  assert.equal((await post("/setup", { code: "wrong-code-with-enough-characters" })).status, 403);
+  const unlocked = await post("/setup", { code });
+  assert.equal(unlocked.status, 303);
+  const setup = cookie(unlocked, setupName);
+  const page = await call("/setup", { headers: { cookie: setup } });
+  const form = await page.text();
+  assert.match(form, /Register an ID and password/);
+  assert.doesNotMatch(form, /name="method" value="cloudflare"/);
+  assert.equal((await post("/setup", { method: "cloudflare" }, setup)).status, 400);
+  const salt = /data-salt="([a-f0-9]{32})"/.exec(form)[1];
+  const verifier = pbkdf2Sync("test-password-long-enough", Buffer.from(salt, "hex"), 600000, 32, "sha256").toString("hex");
+  const credentials = { method: "password", login_id: "owner", verifier };
+  const registrations = await Promise.all([post("/setup", credentials, setup), post("/setup", credentials, setup)]);
+  assert.deepEqual(registrations.map(({ status }) => status).sort(), [303, 404]);
+  const session = cookie(registrations.find(({ status }) => status === 303), sessionName);
+  const headers = { cookie: session };
+  assert.equal((await call("/", { headers })).status, 200);
+  assert.equal((await call("/web/api/library", { headers })).status, 200);
+  assert.equal((await call("/api/library", { headers })).status, 404);
+  assert.equal((await post("/mcp", {}, session)).status, 404);
+  assert.equal((await call("/setup", { headers })).status, 404);
+  const upload = await call("/web/api/files", {
+    method: "POST", headers: { ...headers, origin: base, "content-type": "text/plain" }, body: "button deployment",
+  });
+  assert.equal(upload.status, 201);
+  const { downloadUrl } = await upload.json();
+  assert.equal(await (await worker.dispatchFetch(downloadUrl)).text(), "button deployment");
+  const signedOut = await post("/logout", {}, session);
+  assert.equal(signedOut.status, 204);
+  assert.ok(signedOut.headers.getSetCookie().some((entry) => entry.startsWith(sessionName + "=;")));
+  assert.equal((await call("/")).headers.get("location"), "/login");
+  assert.equal((await post("/login", credentials)).status, 303);
 });
 
 test("初期設定でWebログイン方法を選べ、外部OAuthとリセットの境界を維持する", async (t) => {

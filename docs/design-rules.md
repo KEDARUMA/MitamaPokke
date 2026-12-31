@@ -1,4 +1,4 @@
-# MitamaPokke のデザインルール
+# MITAMA POKKE のデザインルール
 
 ## ロゴとヘッダー
 

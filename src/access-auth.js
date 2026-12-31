@@ -84,7 +84,7 @@ async function handleSetup(request, env, url, email, expected, resetDigest) {
 
 // コードをURLや応答本文に出さず、同じオリジンのフォームで受け取る。
 function setupPage(locale, invalid = false) {
-  return authenticationPage("MitamaPokkeの初期設定", `
+  return authenticationPage("MITAMA POKKEの初期設定", `
     <form class="auth-form" method="post" action="/setup">
       <label for="setup-code">${translate(locale, "初期設定コード")}</label>
       <input type="password" id="setup-code" name="code" autocomplete="off" maxlength="64" required>

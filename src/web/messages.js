@@ -5,7 +5,7 @@ import { errorMessages } from "./error-messages.js";
 const rows = [
   ["表示言語", "Language", "显示语言", "भाषा", "Idioma"],
   ["検索結果", "Search results", "搜索结果", "खोज के नतीजे", "Resultados de búsqueda"],
-  ["MitamaPokkeの検索結果", "MitamaPokke search results", "MitamaPokke 搜索结果", "MitamaPokke के खोज नतीजे", "Resultados de búsqueda de MitamaPokke"],
+  ["MITAMA POKKEの検索結果", "MITAMA POKKE search results", "MITAMA POKKE 搜索结果", "MITAMA POKKE के खोज नतीजे", "Resultados de búsqueda de MITAMA POKKE"],
   ["添付ファイル", "Attachments", "附件", "अटैचमेंट", "Archivos adjuntos"],
   ["PDFを取得できませんでした。", "Could not load the PDF.", "无法加载 PDF。", "PDF लोड नहीं हो सका।", "No se pudo cargar el PDF."],
   ["部分一致", "Text match", "文本匹配", "टेक्स्ट मिलान", "Coincidencia de texto"],
