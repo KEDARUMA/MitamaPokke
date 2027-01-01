@@ -3,7 +3,7 @@ import { marked } from "marked";
 import { documentView as parseDocumentView, NOTE_MIME_TYPES as MIME_TYPES, serializeEditedNote } from "./document-view.js";
 import { entryPath } from "./import-archive.js";
 import { attachmentStatements } from "./note-attachments.js";
-import { catalogStatement } from "./library-store.js";
+import { catalogStatement, originalPurgePending } from "./library-store.js";
 import { invalidateSemantic, searchSourceStatements } from "./search-data.js";
 import { parseNoteLabels } from "./note-labels.js";
 import { noteImagePath } from "./note-image-path.js";
@@ -50,14 +50,14 @@ async function readNoteForm(request) {
 }
 
 // 同梱画像と、本文とは別にアップロードされた原本を読み取る。
-async function readNoteAttachments(form, env) {
+async function readNoteAttachments(form, env, existingCount = 0) {
   const linkedImages = [];
   const dropped = [];
   const explicitPaths = new Set();
   for (const [key, file] of form) {
     const linked = key.startsWith("image:");
     if (!linked && key !== "attachment" && key !== "uploadedAttachment") continue;
-    if (linkedImages.length + dropped.length >= 12) throw new RequestError(413, "添付は一度に12件までです。");
+    if (existingCount + linkedImages.length + dropped.length >= 12) throw new RequestError(413, "添付は一度に12件までです。");
     if (key === "uploadedAttachment") {
       const object = typeof file === "string" && /^[a-f0-9]{32}$/.test(file) && await env.ORIGINALS.head(file);
       if (object?.customMetadata.noteAttachment !== "staged") {
@@ -101,16 +101,41 @@ async function readNoteAttachments(form, env) {
   return [...linkedImages, ...dropped];
 }
 
-// 同名の既存添付は上書きせず、同じ内容の再送は重複登録しない。
+// 一覧にあるファイルを、原本IDが同じまま新規メモの添付にする。
+async function readExistingNoteAttachment(form, env) {
+  if (!form.has("existingAttachment")) return [];
+  const ids = form.getAll("existingAttachment");
+  const [id] = ids;
+  if (ids.length !== 1 || typeof id !== "string" || !/^(?:[a-f0-9]{32}|[a-f0-9]{64})$/.test(id)) {
+    throw new RequestError(400, "正しい原本IDを指定してください。");
+  }
+  const file = await env.DB.prepare(`
+    SELECT mimeType FROM current_library_documents WHERE id = ? AND trashedAt IS NULL
+  `).bind(id).first();
+  const metadata = file && (await env.ORIGINALS.head(id))?.customMetadata;
+  if (!metadata || metadata.noteFormat || Object.values(MIME_TYPES).includes(file.mimeType)) {
+    throw new RequestError(404, "資料が見つかりません。");
+  }
+  let path;
+  try {
+    path = entryPath(metadata.fileName);
+  } catch {
+    path = `attachment/${id}`;
+  }
+  return [{ id, path, type: file.mimeType }];
+}
+
+// 同名・同内容の添付も、ドロップされた回数ごとに別のパスで関連付ける。
 function newAttachmentPaths(uploads, existing = []) {
   const paths = new Map(existing.map(({ path, id }) => [path, id]));
   const additions = [];
   for (const upload of uploads) {
     let path = upload.path;
-    for (let suffix = 2; paths.has(path) && paths.get(path) !== upload.id; suffix += 1) {
-      path = upload.path.replace(/(\.[^./]+)?$/, ` (${suffix})$1`);
+    for (let suffix = 2; paths.has(path); suffix += 1) {
+      const separator = upload.path.lastIndexOf("/");
+      path = upload.path.slice(0, separator + 1) + `.mitama-attachment-${suffix}/`
+        + upload.path.slice(separator + 1);
     }
-    if (paths.has(path)) continue;
     paths.set(path, upload.id);
     additions.push({ ...upload, path });
   }
@@ -242,7 +267,8 @@ async function saveNote(form, env, preserveLayout = false) {
   const originalBytes = await source.arrayBuffer();
   const input = decodeBody(originalBytes);
   const fileName = source.name.replace(/[\/\\\x00-\x1f\x7f]/g, "_").slice(0, 120).toWellFormed();
-  const attachments = newAttachmentPaths(await readNoteAttachments(form, env));
+  const existing = await readExistingNoteAttachment(form, env);
+  const attachments = [...existing, ...newAttachmentPaths(await readNoteAttachments(form, env, existing.length), existing)];
   const images = new Map(attachments.map((file) => [file.path, file]));
   const content = editor && !sourceEditor ? editedNoteContent(input, format, images) : input;
   const bytes = editor && !sourceEditor ? new TextEncoder().encode(content) : originalBytes;
@@ -255,7 +281,7 @@ async function saveNote(form, env, preserveLayout = false) {
     attachments.map(({ path, id: imageId }) => [path, imageId]).sort(),
   ]));
   const originals = new Map();
-  for (const { id: imageId, path, data, type, object } of attachments) {
+  for (const { id: imageId, path, data, type, object } of attachments.slice(existing.length)) {
     if (!originals.has(imageId)) {
       originals.set(imageId, object ?? await storeOriginal(env, imageId, data, path.split("/").at(-1), type, {
         noteAttachment: "staged",
@@ -271,6 +297,9 @@ async function saveNote(form, env, preserveLayout = false) {
     ...[...originals.values()].map((object) => catalogStatement(env.DB, object)),
     ...attachmentStatements(env.DB, id, attachments),
   ];
+  if (existing.length) statements.push(env.DB.prepare(
+    "UPDATE library_items SET keep_standalone = 0 WHERE id = ?",
+  ).bind(existing[0].id));
   if (labels.length) statements.push(env.DB.prepare(
     "UPDATE library_items SET labels_override = ? WHERE id = ? AND labels_override IS NULL",
   ).bind(JSON.stringify(labels), id));
@@ -280,6 +309,7 @@ async function saveNote(form, env, preserveLayout = false) {
 
 // ブラウザーに原本のHTMLコードを渡さず、表示に必要な要素と画像参照だけを返す。
 export async function loadWebNote(env, url, id) {
+  if (await originalPurgePending(env, id)) throw new RequestError(404, "メモが見つかりません。");
   const object = await env.ORIGINALS.get(id);
   const sourceFormat = originalFormat(object);
   if (!sourceFormat) {
@@ -334,6 +364,26 @@ export async function loadWebNote(env, url, id) {
     updatedAt: edit?.updatedAt ?? object.uploaded.getTime(),
     size: (edit?.size ?? object.size) + attachments.reduce((sum, file) => sum + file.size, 0),
   };
+}
+
+// 一覧カード向けに本文の先頭だけを返し、添付情報は読み込まない。
+export async function loadWebNoteCardPreview(env, id) {
+  if (await originalPurgePending(env, id)) throw new RequestError(404, "メモが見つかりません。");
+  const object = await env.ORIGINALS.get(id);
+  const sourceFormat = originalFormat(object);
+  if (!sourceFormat) {
+    await object?.body.cancel();
+    throw new RequestError(404, "メモが見つかりません。");
+  }
+  const edit = await env.DB.prepare(
+    "SELECT format, body FROM note_edits WHERE original_id = ?",
+  ).bind(id).first();
+  if (edit) await object.body.cancel();
+  const content = edit?.body ?? await originalBody(env, object);
+  let sourceEnd = Math.min(content.length, 8192);
+  if (sourceEnd < content.length && /[\uD800-\uDBFF]/.test(content[sourceEnd - 1])) sourceEnd -= 1;
+  const source = content.slice(0, sourceEnd);
+  return { format: edit?.format ?? sourceFormat, source, truncated: content.length > source.length };
 }
 
 // Webと既存のテキスト系インポートで同じ編集経路を使う。

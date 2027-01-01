@@ -12,11 +12,12 @@ import { semanticEnabled } from "./workers-ai.js";
 import { consumeImportQueue, handleNoteImport, recoverBackgroundImports } from "./note-import.js";
 import { importReference } from "./imported-notes.js";
 import { parentNotes } from "./note-attachments.js";
-import { loadWebNote, originalFormat, saveMcpNote, saveNoteEdit, saveWebNote } from "./web-notes.js";
+import { loadWebNote, loadWebNoteCardPreview, originalFormat, saveMcpNote, saveNoteEdit, saveWebNote } from "./web-notes.js";
 import { describeLibraryMatches, linkedLibraryItem, listLibrary, setLibraryTrash, syncLibrary, updateLibraryItem } from "./library.js";
+import { emptyLibraryTrash } from "./library-purge.js";
 import { DOCUMENT_ID, documentLink } from "./document-link.js";
 import { numberedSearchResults, searchResultText, SEARCH_UI, searchUiResource, searchUiResults } from "./mcp-search-ui.js";
-import { catalogStatement } from "./library-store.js";
+import { catalogStatement, originalPurgePending } from "./library-store.js";
 import { abortWebUpload, finishWebUpload, startWebUpload, webUploadLimit, writeWebUploadPart } from "./web-uploads.js";
 import { saveSharedItem, saveSharedNote, saveShortcutNote } from "./shared-registration.js";
 import { expireShareDrafts, handleShareComposer, shareComposerPage, shareComposerPath } from "./share-composer.js";
@@ -304,6 +305,7 @@ async function requireOriginal(env, id) {
   if (typeof id !== "string" || !DOCUMENT_ID.test(id)) {
     throw new RequestError(400, "正しい原本IDを指定してください。");
   }
+  if (await originalPurgePending(env, id)) throw new RequestError(404, "原本が見つかりません。");
   const object = await env.ORIGINALS.head(id);
   if (!object) throw new RequestError(404, "原本が見つかりません。");
   return object;
@@ -710,6 +712,10 @@ export default {
         if (!httpAuthorized) return new Response(null, { status: 401 });
         return Response.json(await syncLibrary(env), { headers: { "cache-control": "no-store" } });
       }
+      if (url.pathname === "/api/library/trash/empty" && request.method === "POST") {
+        if (!httpAuthorized) return new Response(null, { status: 401 });
+        return Response.json(await emptyLibraryTrash(env, url.searchParams), { headers: { "cache-control": "no-store" } });
+      }
       if (url.pathname === "/api/library" && request.method === "GET") {
         if (!httpAuthorized) return new Response(null, { status: 401 });
         return Response.json(await listLibrary(env, url.searchParams, url), { headers: { "cache-control": "no-store" } });
@@ -731,6 +737,12 @@ export default {
         const { note, attachments } = await saveWebNote(request, env);
         await Promise.all(attachments.map((attachment) => scheduleSearchIndex(env, context, attachment)));
         return Response.json(await acceptRegistration(env, context, url, note), { status: 201 });
+      }
+      // 一覧カードで使う短い本文プレビューを返す。
+      const notePreviewRoute = /^\/api\/notes\/([a-f0-9]{32}|[a-f0-9]{64})\/preview$/.exec(url.pathname);
+      if (request.method === "GET" && notePreviewRoute) {
+        if (!httpAuthorized) return new Response(null, { status: 401 });
+        return Response.json(await loadWebNoteCardPreview(env, notePreviewRoute[1]), { headers: { "cache-control": "no-store" } });
       }
       if (request.method === "POST" && url.pathname === "/api/uploads") {
         if (!httpAuthorized) return new Response(null, { status: 401 });

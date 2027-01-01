@@ -1,4 +1,4 @@
-import { catalogStatement } from "./library-store.js";
+import { catalogStatement, originalPurgePending } from "./library-store.js";
 import { attachmentMedia } from "./attachment-types.js";
 
 // PoCでメモリに保持する原本の上限。
@@ -108,6 +108,9 @@ export function originalMetadata(name, mediaType) {
 
 // 原本を書き込み、一覧への登録は呼び出し元に委ねる。
 export async function storeOriginal(env, id, bytes, name, mediaType, metadata = {}) {
+  if (await originalPurgePending(env, id)) {
+    throw new RequestError(409, "この原本を削除しています。削除が完了してから登録してください。");
+  }
   const saved = await env.ORIGINALS.put(id, bytes, {
     onlyIf: { etagDoesNotMatch: "*" },
     customMetadata: { ...metadata, ...originalMetadata(name, mediaType) },
@@ -176,6 +179,7 @@ export async function downloadOriginal(env, url, id, request) {
     "HMAC", await signingKey(env), Uint8Array.fromHex(signature), payload,
   );
   if (!valid) throw new RequestError(403, "原本リンクが無効か期限切れです。");
+  if (await originalPurgePending(env, id)) throw new RequestError(404, "原本が見つかりません。");
   if (url.searchParams.get("preview") === "1") {
     return previewOriginal(env, id, request, url.searchParams.get("thumbnail") === "1");
   }

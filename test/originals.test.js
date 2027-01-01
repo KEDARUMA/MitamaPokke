@@ -66,7 +66,7 @@ async function migrate(worker) {
     "0017_instance_setup_reset.sql", "0018_owner_login.sql", "0019_owner_oauth_provider.sql", "0020_expand_owner_oauth_providers.sql",
     "0021_link_owner_oauth_account.sql", "0022_background_import.sql", "0023_library_revision.sql", "0024_note_pins.sql",
     "0025_scene_match_time.sql", "0026_audio_search.sql", "0027_direct_media_search.sql",
-    "0028_standalone_owner_keys.sql",
+    "0028_standalone_owner_keys.sql", "0029_keep_linked_files_standalone.sql", "0030_library_trash_purge.sql",
   ]) {
     const sql = await readFile(new URL("../migrations/" + file, import.meta.url), "utf8");
     const statements = unstable_splitSqlQuery(sql);

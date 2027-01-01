@@ -81,6 +81,9 @@ ZIPに対応する取り込み元を選んでください。|Choose an import so
 索引化の再開位置を読み取れませんでした。|Could not read where indexing should resume.|无法读取索引的恢复位置。|इंडेक्स फिर शुरू करने की जगह पढ़ी नहीं जा सकी।|No se pudo leer el punto de reanudación de la indexación.
 一覧の並べ替えや絞り込みの条件を確認してください。|Check the library sorting and filters.|请检查资料列表的排序和筛选条件。|लाइब्रेरी का क्रम और फ़िल्टर जाँचें।|Comprueba el orden y los filtros de la biblioteca.
 資料が見つかりません。|The item was not found.|找不到资料。|आइटम नहीं मिला।|No se encontró el elemento.
+削除対象の日時を確認してください。|Check the trash deletion cutoff.|请检查删除时间范围。|हटाने की समय-सीमा जाँचें।|Comprueba la fecha límite de eliminación.
+ゴミ箱を空にする処理がすでに進行中です。|The trash is already being emptied.|回收站已在清空中。|ट्रैश पहले से खाली किया जा रहा है।|La papelera ya se está vaciando.
+この原本を削除しています。削除が完了してから登録してください。|This file is being deleted. Try adding it again once deletion is complete.|此原件正在删除。请在删除完成后再添加。|यह फ़ाइल हटाई जा रही है। हटने के बाद इसे फिर जोड़ें।|Este archivo se está eliminando. Vuelve a añadirlo cuando termine la eliminación.
 変更内容を読み取れませんでした。|Could not read the changes.|无法读取更改。|बदलाव पढ़े नहीं जा सके।|No se pudieron leer los cambios.
 ピン留めの変更を一件ずつ指定してください。|Update one pinned item at a time.|请逐项更改置顶状态。|एक बार में एक आइटम की पिन स्थिति बदलें।|Cambia la fijación de un elemento cada vez.
 ピン留めできるメモが見つかりません。|No note was found to pin.|找不到可置顶的笔记。|पिन करने के लिए नोट नहीं मिला।|No se encontró una nota que se pueda fijar.

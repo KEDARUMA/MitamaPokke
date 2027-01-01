@@ -37,6 +37,11 @@ Webアクセストークン|Web access token|网页访问令牌|वेब ऐक
 資料の表示範囲|Library filters|资料筛选|लाइब्रेरी फ़िल्टर|Filtros de la biblioteca
 すべての資料|All items|全部资料|सभी आइटम|Todos los elementos
 ゴミ箱|Trash|回收站|ट्रैश|Papelera
+ゴミ箱を空にする|Empty trash|清空回收站|ट्रैश खाली करें|Vaciar la papelera
+ゴミ箱を空にしますか？|Empty the trash?|要清空回收站吗？|ट्रैश खाली करें?|¿Vaciar la papelera?
+ゴミ箱のすべての項目を完全に削除します。削除した項目は復元できません。|This permanently deletes all items in the trash. Deleted items cannot be restored.|这将永久删除回收站中的所有项目。删除后无法恢复。|इससे ट्रैश के सभी आइटम हमेशा के लिए हट जाएँगे। हटाए गए आइटम वापस नहीं लाए जा सकते।|Se eliminarán permanentemente todos los elementos de la papelera. Los elementos eliminados no se pueden restaurar.
+完全に削除|Delete permanently|永久删除|हमेशा के लिए हटाएँ|Eliminar permanentemente
+ゴミ箱を空にしています…|Emptying the trash…|正在清空回收站…|ट्रैश खाली हो रहा है…|Vaciando la papelera…
 新規登録|New item|新建|नया आइटम|Nuevo elemento
 資料|Items|资料|आइटम|Elementos
 さらに表示|Show more|显示更多|और दिखाएँ|Mostrar más
@@ -63,6 +68,7 @@ Webアクセストークン|Web access token|网页访问令牌|वेब ऐक
 編集に戻る|Keep editing|继续编辑|एडिट करना जारी रखें|Seguir editando
 索引化を再試行|Retry indexing|重试建立索引|इंडेक्स फिर से बनाएँ|Reintentar la indexación
 参照元のメモ|Related notes|来源笔记|संबंधित नोट|Notas relacionadas
+メモを追加|Add note|添加笔记|नोट जोड़ें|Añadir nota
 ピン留め|Pin|置顶|पिन करें|Fijar
 コンテンツコピー|Copy content|复制内容|सामग्री कॉपी करें|Copiar contenido
 リンクをコピー|Copy link|复制链接|लिंक कॉपी करें|Copiar enlace
@@ -162,6 +168,13 @@ PDFのプレビューを表示できません|Could not show the PDF preview|无
 画像のプレビューを表示できません|Could not show the image preview|无法显示图片预览|इमेज का प्रीव्यू नहीं दिख सका|No se pudo mostrar la vista previa de la imagen
 この動画のサムネイルを表示できません。|Could not show this video thumbnail.|无法显示此视频的缩略图。|इस वीडियो का थंबनेल नहीं दिख सका।|No se pudo mostrar la miniatura de este vídeo.
 登録するファイル|Files to add|要添加的文件|जोड़ी जाने वाली फ़ाइलें|Archivos para añadir
+登録する|Add files|添加文件|फ़ाइलें जोड़ें|Añadir archivos
+ここにファイルをドロップ|Drop files here|将文件拖放到此处|फ़ाइलें यहाँ छोड़ें|Suelta los archivos aquí
+ファイルを登録しますか？|Add these files?|要添加这些文件吗？|इन फ़ाइलों को जोड़ें?|¿Añadir estos archivos?
+ファイルは1つずつ個別に登録します。|Each file will be added as a separate item.|每个文件将作为独立项目添加。|हर फ़ाइल अलग आइटम के रूप में जोड़ी जाएगी।|Cada archivo se añadirá como un elemento separado.
+ファイルを登録しています…|Adding files…|正在添加文件…|फ़ाइलें जोड़ी जा रही हैं…|Añadiendo archivos…
+ファイルを{count}件登録しました。|Files added: {count}.|已添加 {count} 个文件。|जोड़ी गई फ़ाइलें: {count}।|Archivos añadidos: {count}.
+認証エラーのため、残りのファイルの登録を停止しました。|Registration of the remaining files stopped due to an authentication error.|由于身份验证出错，已停止添加其余文件。|प्रमाणीकरण में त्रुटि के कारण बाकी फ़ाइलें जोड़ना रोक दिया गया।|Se detuvo el registro de los archivos restantes debido a un error de autenticación.
 ピン留めを解除|Unpin|取消置顶|पिन हटाएँ|Desfijar
 このメモは別の画面でゴミ箱に移動されました。|This note was moved to the trash in another window.|此笔记已在其他窗口移至回收站。|यह नोट किसी दूसरी विंडो से ट्रैश में भेजा गया है।|Esta nota se movió a la papelera en otra ventana.
 別の画面でメモが変更されました。一覧から開き直してください。|This note changed in another window. Reopen it from the library.|此笔记已在其他窗口修改。请从列表重新打开。|नोट दूसरी विंडो में बदला गया है। इसे लाइब्रेरी से फिर खोलें।|Esta nota cambió en otra ventana. Vuelve a abrirla desde la biblioteca.
@@ -212,6 +225,7 @@ OneNoteの元セクションをダウンロード|Download original OneNote sect
 選んだ添付を保存するには、メモのタブで本文と一緒に保存してください。|To keep the selected attachments, save them with the content in the Note tab.|要保留所选附件，请在“笔记”标签页中与正文一同保存。|चुने हुए अटैचमेंट रखने के लिए उन्हें नोट टैब में सामग्री के साथ सेव करें।|Para conservar los adjuntos seleccionados, guárdalos con el contenido en la pestaña Nota.
 ファイルを選択してください。|Choose a file.|请选择文件。|फ़ाइल चुनें।|Elige un archivo.
 保存しています…|Saving…|正在保存…|सेव हो रहा है…|Guardando…
+保存しました。|Saved.|已保存。|सेव हो गया।|Guardado.
 {name} の保存に失敗しました。|Could not save {name}.|无法保存 {name}。|{name} सेव नहीं हो सका।|No se pudo guardar {name}.
 検索しています…|Searching…|正在搜索…|खोज जारी है…|Buscando…
 {count}件見つかりました。|Matches found: {count}.|找到 {count} 项匹配结果。|मिले नतीजे: {count}।|Coincidencias: {count}.

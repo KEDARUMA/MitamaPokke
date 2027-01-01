@@ -1,5 +1,6 @@
 import { catalogStatement } from "./library-store.js";
 import { attachmentMedia } from "./attachment-types.js";
+import { parseNoteLabels } from "./note-labels.js";
 import { readBounded, RequestError, signedOriginalLink } from "./originals.js";
 
 // 並べ替えの列と式を固定し、入力から直接SQLに組み込まない。
@@ -145,12 +146,12 @@ export async function describeLibraryMatches(env, url, matches) {
 export async function linkedLibraryItem(env, id) {
   const item = await env.DB.prepare(`
     SELECT document.id IS NOT NULL AS manageable, item.trashed_at AS trashedAt,
-      document.name, document.mimeType
+      document.name, document.mimeType, coalesce(document.labels, '[]') AS labels
     FROM library_items AS item
     LEFT JOIN current_library_documents AS document ON document.id = item.id
     WHERE item.id = ?
   `).bind(id).first();
-  return item ?? { manageable: 0 };
+  return item ? { ...item, labels: JSON.parse(item.labels) } : { manageable: 0, labels: [] };
 }
 
 // 同じゴミ箱操作を繰り返しても、最初に移した時刻を保つ。
@@ -192,6 +193,20 @@ export async function updateLibraryItem(request, env, id) {
   if (typeof changes?.trashed === "boolean" && changes.label === undefined) {
     await setLibraryTrash(env, id, changes.trashed);
     return { id, metadataChanged: false };
+  }
+  if (typeof changes?.labels === "string" && changes.label === undefined && changes.add === undefined
+      && changes.trashed === undefined) {
+    let labels;
+    try {
+      labels = parseNoteLabels(changes.labels);
+    } catch (error) {
+      throw new RequestError(400, error.message);
+    }
+    const saved = await env.DB.prepare(
+      "UPDATE library_items SET labels_override = ? WHERE id = ? AND trashed_at IS NULL",
+    ).bind(JSON.stringify(labels), id).run();
+    if (!saved.meta.changes) throw new RequestError(404, "資料が見つかりません。");
+    return { id, metadataChanged: true, labels };
   }
   const visible = "WHERE id = ? AND id IN (SELECT id FROM library_documents)";
   let statement;

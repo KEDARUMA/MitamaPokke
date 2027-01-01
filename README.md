@@ -7,9 +7,43 @@
 
 ![MITAMA POKKE library showing nested labels in the sidebar and a grid of notes with photo previews](assets/readme-library.png)
 
-MITAMA POKKE is a personal library for saving notes and files and finding them later in ChatGPT. It supports imports from Google Keep and search across text, documents, images, audio, and video.
+MITAMA POKKE is an AI-first personal notes app. Save notes from AI chat, find notes and attachments by describing what you remember, and bring over your existing notes from Google Keep.
 
 [日本語](README-ja.md) · [ChatGPT setup](#use-mitama-pokke-from-chatgpt) · [Move from Google Keep](#move-your-notes-from-google-keep) · [Technical guide](docs/technical-guide.md)
+
+[![Latest GitHub release](https://img.shields.io/github/v/release/KEDARUMA/MitamaPokke?sort=date&logo=github&color=225840)](https://github.com/KEDARUMA/MitamaPokke/releases/latest)
+[![GitHub stars](https://img.shields.io/github/stars/KEDARUMA/MitamaPokke?logo=github)](https://github.com/KEDARUMA/MitamaPokke/stargazers)
+[![GitHub forks](https://img.shields.io/github/forks/KEDARUMA/MitamaPokke?logo=github)](https://github.com/KEDARUMA/MitamaPokke/forks)
+[![Open GitHub issues](https://img.shields.io/github/issues/KEDARUMA/MitamaPokke?logo=github)](https://github.com/KEDARUMA/MitamaPokke/issues)
+
+[![Runs on Cloudflare Workers](https://img.shields.io/badge/Cloudflare-Workers-f38020?logo=cloudflare&logoColor=white)](#deploy-to-your-cloudflare-account)
+[![ChatGPT integration via MCP](https://img.shields.io/badge/ChatGPT-MCP-225840)](#use-mitama-pokke-from-chatgpt)
+[![Installable web app](https://img.shields.io/badge/Web%20app-PWA-225840)](#use-it-on-your-phone-or-computer)
+[![Five supported display languages](https://img.shields.io/badge/Languages-5-225840)](#display-language)
+
+## An AI-first notes app
+
+Connect ChatGPT or another MCP-compatible chat client and ask, “Save that as a note” or “Find my travel plans in my notes.” [Connect ChatGPT](#use-mitama-pokke-from-chatgpt)
+
+## Attach files of any type
+
+Write notes in plain text, Markdown, or HTML. Attach original files within the upload size limits and preview supported photos, videos, and music in the app.
+
+## Search images, videos, and music in your own words
+
+Semantic search (RAG) finds notes and supported files by what they contain. Try “receipts from September 2026,” “sunset at the beach,” or “jazz with a female vocalist” when you can’t remember the filename. [Supported audio and video formats](docs/technical-guide.md#search-audio-and-video-by-content)
+
+## Use it on your phone or computer
+
+Open MITAMA POKKE in a browser or install it as a Progressive Web App (PWA) to launch it from your home screen or app launcher.
+
+Save from apps that support system sharing using the installed web app on Android or Windows, or the shortcut on iPhone or Mac. [Device sharing guide](docs/sharing.md)
+
+## Your notes in your own Cloudflare account
+
+Notes and attachments live in the Cloudflare account you deploy to. Around 1,000 mostly text notes is a reasonable starting point for staying within the free allowances. Usage depends on your attachments and how often you search and index content. [Cloudflare pricing and free allowances](https://developers.cloudflare.com/workers/platform/pricing/)
+
+You’ll need a Cloudflare account. Use the **Deploy to Cloudflare** button below to get started.
 
 ## Deploy to your Cloudflare account
 
@@ -21,17 +55,7 @@ MITAMA POKKE is a personal library for saving notes and files and finding them l
 
 For ChatGPT or device sharing, follow the [setup CLI guide](docs/technical-guide.md#deploy-with-the-setup-cli).
 
-## What you can do
-
-- **Save and find notes from ChatGPT.** Connect an MCP client such as ChatGPT and say “Save what we just discussed as a note” or “Search my notes for ideas about my trip.”
-- **Keep your original attachments.** Attach files of any type within the upload size limits. Preview supported images, videos, and audio files in the app.
-- **Search by meaning.** Use semantic search (RAG) to find notes with different wording and search supported images and videos by their content. Try “red flowers” even if the filename never mentions flowers.
-- **Format your notes.** Write in plain text, Markdown, or HTML, with a formatting toolbar for Markdown and HTML.
-- **Install it as an app.** MITAMA POKKE is a Progressive Web App (PWA). Install it from a compatible browser to open it from your home screen or app launcher.
-- **Save from your device’s share menu.** Send text, links, photos, and files from apps that support system sharing. Use the installed web app on Windows or Android, or the MITAMA POKKE shortcut on iPhone or Mac. [Device sharing guide](docs/sharing.md)
-- **Run it on your own Cloudflare account.** For personal use, about 3,000 mostly text notes is a planning estimate for staying within the free allowances. Actual usage depends on attachment sizes and how often you search and index content. [Cloudflare pricing and free allowances](https://developers.cloudflare.com/workers/platform/pricing/)
-
-### Note editor and attachment previews
+## Note editor and attachment previews
 
 <img src="assets/readme-note-editor.png" alt="Markdown note editor with charts and image attachments" width="520">
 

@@ -1,6 +1,6 @@
 import { t } from "./messages.js";
-import { Button, Card, Chip } from "@heroui/react";
-import { useRef, useState } from "react";
+import { Button, Card } from "@heroui/react";
+import { Fragment, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { LibraryCardBody } from "./library-card.jsx";
@@ -18,26 +18,44 @@ function renderRegion(container, contents) {
 }
 
 // 本文、サムネイル、ラベルを一覧に表示する。
-function LibraryCard({ item, formatLocation, imageUrl, videoUrl, onOpen, onMenu }) {
+function LibraryCard({ item, formatLocation, imageUrl, videoUrl, loadNotePreview, onOpen, onMenu }) {
   const menuButton = useRef(null);
+  const overlayMenuButton = useRef(null);
   return (
     <Card render={(props) => <li {...props} />} className="library-card" onClick={(event) => {
-      if (!event.target.closest("button, a, summary")) onOpen(item, menuButton.current);
+      if (!event.target.closest("button, a, summary")) {
+        const layout = event.currentTarget.closest(".library-items")?.dataset.layout;
+        onOpen(item, layout === "cards" ? overlayMenuButton.current : menuButton.current);
+      }
     }}>
-      <LibraryCardBody item={item} formatLocation={formatLocation} imageUrl={imageUrl} videoUrl={videoUrl}
-        renderOpen={(children, label) => (
-          <Button variant="ghost" className="card-content" aria-label={label}
-            onPress={(event) => onOpen(item, event.target)}>{children}</Button>
-        )} />
+      <div className="library-card-body">
+        <LibraryCardBody item={item} formatLocation={formatLocation} imageUrl={imageUrl} videoUrl={videoUrl}
+          loadNotePreview={loadNotePreview}
+          renderOpen={(children, label) => (
+            <Button variant="ghost" className="card-content" aria-label={label}
+              onPress={(event) => onOpen(item, event.currentTarget)}>{children}</Button>
+          )}
+          renderMenu={() => (
+            <button type="button" className="card-more card-more-overlay icon-button" ref={overlayMenuButton}
+              aria-label={t("メニュー")} title={t("メニュー")} aria-controls="document-menu" aria-expanded="false"
+              onClick={(event) => onMenu(item, event.currentTarget, event.detail === 0)}>
+              <svg className="ui-icon" aria-hidden="true" focusable="false"><use href="#icon-more" /></svg>
+            </button>
+          )} />
+      </div>
       <div className="card-actions">
         {item.labels.length > 0 && (
-          <div className="label-chips">
-            {item.labels.map((label) => <Chip className="label-chip" size="sm" key={label}>#{label}</Chip>)}
+          <div className="card-labels">
+            {item.labels.map((label, index) => (
+              <Fragment key={label}>
+                {index > 0 && " "}<span className="card-label">#{label}</span>
+              </Fragment>
+            ))}
           </div>
         )}
-        <button type="button" className="card-more icon-button" ref={menuButton}
+        <button type="button" className="card-more card-more-list icon-button" ref={menuButton}
           aria-label={t("メニュー")} title={t("メニュー")} aria-controls="document-menu" aria-expanded="false"
-          onClick={(event) => onMenu(item, menuButton.current, event.detail === 0)}>
+          onClick={(event) => onMenu(item, event.currentTarget, event.detail === 0)}>
           <svg className="ui-icon" aria-hidden="true" focusable="false"><use href="#icon-more" /></svg>
         </button>
       </div>

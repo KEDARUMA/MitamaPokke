@@ -233,12 +233,13 @@ function render({ searchResults: matches, searches, semanticUnavailable, buildVe
     }));
     if (match.labels?.length) {
       const labels = document.createElement("div");
-      labels.className = "label-chips";
+      labels.className = "card-labels";
       for (const label of match.labels) {
-        const chip = document.createElement("span");
-        chip.className = "label-chip";
-        chip.textContent = "#" + label;
-        labels.append(chip);
+        const labelText = document.createElement("span");
+        labelText.className = "card-label";
+        labelText.textContent = "#" + label;
+        if (labels.lastChild) labels.append(" ");
+        labels.append(labelText);
       }
       item.append(labels);
     }

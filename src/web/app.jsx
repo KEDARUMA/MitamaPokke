@@ -29,6 +29,8 @@ function App() {
         <ShareInbox />
         <p className="status board-status" id="library-index-status" role="status" />
         <LibraryWorkspace sidebarOpen={sidebarOpen} />
+        <LibraryDropConfirmationDialog />
+        <TrashConfirmationDialog />
         <ImportDialog />
         <dialog className="panel import-close-confirm" id="import-close-confirm" aria-labelledby="import-close-heading"
           aria-describedby="import-close-description">
@@ -304,17 +306,55 @@ function LibraryWorkspace({ sidebarOpen }) {
             {t("新規登録")}
           </Button>
         </div>
+        <p className="status board-status" id="library-drop-status" role="status" />
         <div id={"library-search"} hidden>
           <p className={"status board-status"} id={"search-status"} role={"status"}></p>
           <ul className={"result-list library-items"} id={"results"} data-layout={"cards"} aria-label={t("検索結果")}></ul>
         </div>
         <div id={"library-browser"}>
+          <div className="board-compose" id="trash-actions" hidden>
+            <Button variant="ghost" type="button" className="icon-label" id="empty-trash" aria-haspopup="dialog">
+              <ButtonIcon name="trash" />{t("ゴミ箱を空にする")}
+            </Button>
+          </div>
           <p className={"status board-status"} id={"library-status"} role={"status"}></p>
           <ul className={"result-list library-items"} id={"library-items"} data-layout={"cards"} aria-label={t("資料")}></ul>
           <Button variant="ghost" type={"button"} id={"library-more"} hidden>{t("さらに表示")}</Button>
         </div>
       </section>
     </div>
+  );
+}
+
+// 一覧に落としたファイルを、登録前に名前で確認できるようにする。
+function LibraryDropConfirmationDialog() {
+  return (
+    <dialog className="panel library-drop-confirm" id="library-drop-confirm" aria-labelledby="library-drop-heading"
+      aria-describedby="library-drop-description">
+      <h2 id="library-drop-heading">{t("ファイルを登録しますか？")}</h2>
+      <p id="library-drop-description">{t("ファイルは1つずつ個別に登録します。")}</p>
+      <ul id="library-drop-files" aria-label={t("登録するファイル")} />
+      <form method="dialog" className="row library-drop-confirm-actions">
+        <button type="submit" data-modal-close="" autoFocus>{t("取り消す")}</button>
+        <button type="button" className="primary" id="confirm-library-drop">{t("登録する")}</button>
+      </form>
+    </dialog>
+  );
+}
+
+// ゴミ箱の全件削除は、復元できないことを確認してから実行する。
+function TrashConfirmationDialog() {
+  return (
+    <dialog className="panel trash-confirm" id="trash-confirm" aria-labelledby="trash-confirm-heading"
+      aria-describedby="trash-confirm-description">
+      <h2 id="trash-confirm-heading">{t("ゴミ箱を空にしますか？")}</h2>
+      <p id="trash-confirm-description">{t("ゴミ箱のすべての項目を完全に削除します。削除した項目は復元できません。")}</p>
+      <p className="status" id="trash-confirm-status" role="status" />
+      <form method="dialog" className="row trash-confirm-actions">
+        <button type="submit" id="cancel-empty-trash" data-modal-close="" autoFocus>{t("取り消す")}</button>
+        <button type="button" className="primary" id="confirm-empty-trash">{t("完全に削除")}</button>
+      </form>
+    </dialog>
   );
 }
 
@@ -470,16 +510,11 @@ function NoteDialog() {
           <p className="status" id="document-index-status" role="status" />
         </div>
         <div id="document-attachment-drop" className="attachment-drop-area" hidden>
+          <p id="document-attachment-drop-hint" className="attachment-drop-hint" hidden>{t("ここにファイルをドロップ")}</p>
           <ul id="document-attachments" className="attachment-gallery" aria-label={t("添付ファイル")} hidden />
         </div>
       </div>
-      <dialog className="note-close-confirmation" id="note-close-confirmation" aria-labelledby="note-close-title">
-        <p id="note-close-title">{t("保存せずに閉じますか？")}</p>
-        <div className="row">
-          <Button variant="ghost" type="button" id="note-keep-editing" data-modal-close="">{t("編集に戻る")}</Button>
-          <Button variant="ghost" type="button" id="note-discard">{t("閉じる")}</Button>
-        </div>
-      </dialog>
+      <CloseConfirmation prefix="note" />
       <footer className={"note-footer"}>
         <button type="button" className="icon-button" id="retry" aria-label={t("索引化を再試行")} title={t("索引化を再試行")} hidden>
           <ButtonIcon name="restore" />
@@ -668,20 +703,41 @@ function AttachmentPreviewDialog() {
   );
 }
 
+// メモとファイル詳細で、未保存の変更を破棄するときの確認を共用する。
+function CloseConfirmation({ prefix }) {
+  return (
+    <dialog className="note-close-confirmation" id={`${prefix}-close-confirmation`} aria-labelledby={`${prefix}-close-title`}>
+      <p id={`${prefix}-close-title`}>{t("保存せずに閉じますか？")}</p>
+      <div className="row">
+        <Button variant="ghost" type="button" id={`${prefix}-keep-editing`} data-modal-close="">{t("編集に戻る")}</Button>
+        <Button variant="ghost" type="button" id={`${prefix}-discard`}>{t("閉じる")}</Button>
+      </div>
+    </dialog>
+  );
+}
+
 // 添付画面を残したまま、既存のプレビューやメモを手前に表示できるようにする。
 function AttachmentDetailDialog() {
   return (
     <dialog id="attachment-detail" className="panel note-dialog" aria-label={t("添付ファイル")}>
       <div className="note-sheet">
         <div id="attachment-detail-body" className="document-body" />
+        <div id="attachment-detail-label-field" className="field attachment-detail-label-field" hidden>
+          <input id="attachment-detail-labels" type="text" aria-label={t("ラベル")} placeholder="#abcd #1234" />
+        </div>
         <p id="attachment-detail-status" className="status" role="status" />
         <p id="attachment-detail-index-status" className="status" role="status" />
       </div>
+      <CloseConfirmation prefix="attachment-detail" />
       <footer className="note-footer">
         <button id="attachment-detail-retry" type="button" className="icon-button" aria-label={t("索引化を再試行")} hidden>
           <ButtonIcon name="restore" />
         </button>
         <div className="note-actions">
+          <button id="attachment-detail-add-note" type="button" className="icon-button" aria-label={t("メモを追加")}
+            title={t("メモを追加")} aria-haspopup="dialog" hidden>
+            <ButtonIcon name="file-text" />
+          </button>
           <button id="attachment-detail-parent" type="button" className="icon-button" aria-label={t("参照元のメモ")}
             title={t("参照元のメモ")} aria-controls="attachment-detail-parents" hidden>
             <ButtonIcon name="notes" />
@@ -697,11 +753,14 @@ function AttachmentDetailDialog() {
           <button id="attachment-detail-trash" type="button" className="icon-button" aria-label={t("ゴミ箱に移動")} hidden>
             <ButtonIcon name="trash" />
           </button>
-          <form method="dialog">
-            <button type="submit" className="icon-button" aria-label={t("閉じる")} title={t("閉じる")} data-modal-close="" autoFocus>
-              <ButtonIcon name="close" />
-            </button>
-          </form>
+          <button id="attachment-detail-save" type="button" className="primary icon-button" aria-label={t("保存")}
+            title={t("保存")} hidden disabled>
+            <ButtonIcon name="check" />
+          </button>
+          <button id="attachment-detail-close" type="button" className="icon-button" aria-label={t("閉じる")}
+            title={t("閉じる")} data-modal-close="" autoFocus>
+            <ButtonIcon name="close" />
+          </button>
         </div>
         <ul id="attachment-detail-parents" className="parent-notes-list result-list" aria-label={t("参照元のメモ")} hidden />
       </footer>

@@ -1,37 +1,73 @@
-<h1>
+<h1 align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/mitamapokke-readme-title-dark.svg">
     <img src="assets/mitamapokke-readme-title.svg" alt="MITAMA POKKE" width="336" height="44">
   </picture>
 </h1>
 
-![左側に階層ラベル、右側に写真付きのメモ一覧を表示したMITAMA POKKEの画面](assets/readme-library.png)
+<h2 align="center">ChatGPTでメモを残し、写真や動画まで言葉で探せる</h2>
 
-テキストやファイルを登録し、あとからChatGPTで探して使える個人向けメモアプリです。Google Keepからの移行や、文章・文書・画像・音声・動画の検索に対応しています。
+<p align="center">自分のCloudflareで使う、AIファーストな個人向けメモアプリ。</p>
 
-[English](README.md) · [ChatGPT連携](#chatgptから使う) · [Google Keepから移行](#google-keepからメモを移す) · [技術ガイド](docs/technical-guide-ja.md)
+<p align="center">
+  <img src="assets/readme-library.png" width="880" alt="階層ラベルと写真付きのメモ一覧を表示したMITAMA POKKEの画面">
+</p>
+
+<p align="center">
+  <a href="https://deploy.workers.cloudflare.com/?url=https%3A%2F%2Fgithub.com%2FKEDARUMA%2FMitamaPokke"><img src="https://deploy.workers.cloudflare.com/button" alt="Deploy to Cloudflare"></a>
+</p>
+
+<p align="center">
+  <a href="#自分のcloudflareアカウントにデプロイする">導入手順</a> ·
+  <a href="#chatgptから使う">ChatGPT連携</a> ·
+  <a href="#google-keepからメモを移す">Google Keepから移行</a> ·
+  <a href="docs/technical-guide-ja.md">技術ガイド</a> ·
+  <a href="README.md" lang="en">English</a>
+</p>
+
+[![GitHubの最新リリース](https://img.shields.io/github/v/release/KEDARUMA/MitamaPokke?sort=date&logo=github&color=225840)](https://github.com/KEDARUMA/MitamaPokke/releases/latest)
+[![GitHubのスター数](https://img.shields.io/github/stars/KEDARUMA/MitamaPokke?logo=github)](https://github.com/KEDARUMA/MitamaPokke/stargazers)
+[![GitHubのフォーク数](https://img.shields.io/github/forks/KEDARUMA/MitamaPokke?logo=github)](https://github.com/KEDARUMA/MitamaPokke/forks)
+[![未解決のGitHub Issue数](https://img.shields.io/github/issues/KEDARUMA/MitamaPokke?logo=github)](https://github.com/KEDARUMA/MitamaPokke/issues)
+
+[![Cloudflare Workersで動作](https://img.shields.io/badge/Cloudflare-Workers-f38020?logo=cloudflare&logoColor=white)](#自分のcloudflareアカウントにデプロイする)
+[![MCPでChatGPTと連携](https://img.shields.io/badge/ChatGPT-MCP-225840)](#chatgptから使う)
+[![インストールできるWebアプリ](https://img.shields.io/badge/Web%20app-PWA-225840)](#あらゆる端末に対応)
+[![5言語に対応](https://img.shields.io/badge/Languages-5-225840)](#表示言語)
+
+## AIファーストなメモアプリ
+
+ChatGPTなどのMCP対応チャットで「今のをメモして」「メモから旅行の計画を検索して」と頼めます。 [ChatGPTとの連携手順](#chatgptから使う)
+
+## どんなデータでも放り込める
+
+メモはプレーンテキスト、Markdown、HTMLで書けます。添付ファイルはサイズ上限の範囲で形式を問わず保存でき、対応する画像・動画・音楽はその場でプレビューできます。
+
+## 曖昧なキーワードで画像・動画・音楽まで検索
+
+RAG検索でメモや対応形式のファイルを内容から探せます。ファイル名を思い出せなくても、「2026年9月の領収書」「夕日のビーチ」「女性ボーカルのジャズ」のように検索できます。 [音声・動画の対応形式](docs/technical-guide-ja.md#音声動画の内容検索)
+
+## あらゆる端末に対応
+
+ブラウザーで開けるPWAです。対応ブラウザーからインストールすれば、ホーム画面やアプリ一覧から起動できます。
+
+Android・WindowsはインストールしたWebアプリ、iPhone・Macはショートカットを使い、端末の共有に対応するアプリからメモを投稿できます。 [端末からの共有手順](docs/sharing.md)
+
+## 自分専用のメモ基盤
+
+メモや添付の保存先は、自分のCloudflareアカウントです。テキスト中心のメモ約1,000件なら、無料枠で使う目安になります。添付容量や検索・索引作成の頻度によって利用量は変わります。 [Cloudflareの料金と無料枠](https://developers.cloudflare.com/workers/platform/pricing/)
+
+利用にはCloudflareアカウントが必要です。アカウントを用意したら、[導入手順](#自分のcloudflareアカウントにデプロイする)に沿って始められます。
 
 ## 自分のCloudflareアカウントにデプロイする
 
-[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https%3A%2F%2Fgithub.com%2FKEDARUMA%2FMitamaPokke)
-
-1. ボタンを押してGitHubとCloudflareを承認し、自分のCloudflareアカウントを選びます。R2を初めて使う場合は、Cloudflareで有効化します。 [R2の開始条件](https://developers.cloudflare.com/r2/get-started/)
+1. 冒頭の **Deploy to Cloudflare** ボタンを押し、GitHubとCloudflareを承認して、自分のCloudflareアカウントを選びます。R2を初めて使う場合は、Cloudflareで有効化します。 [R2の開始条件](https://developers.cloudflare.com/r2/get-started/)
 2. デプロイ画面の `INITIAL_SETUP_CODE` に、パスワードマネージャーなどで生成した20〜64文字の初期設定コードを入れます。
 3. デプロイ完了後に自分の公開URLを開き、同じ初期設定コードを入力します。専用のIDとパスワードを登録すると、ブラウザーでメモやファイルを登録・検索できます。
 
 ChatGPT連携や端末の共有メニューも使う場合は、[セットアップCLIの手順](docs/technical-guide-ja.md#セットアップcliでデプロイ)に従ってください。
 
-## できること
-
-- **ChatGPTからメモを保存・検索する。** MCPでChatGPTなどにつなげば、「今のをメモして」「メモから旅行のアイデアを検索して」と頼めます。
-- **形式を問わずファイルを添付する。** サイズ上限の範囲で原本を添付でき、対応する画像・動画・音楽などの音声ファイルはアプリ内でプレビューできます。
-- **内容や意味で探す。** RAG検索で、言い回しが違うメモや対応形式の画像・動画を内容から探せます。ファイル名に書かれていなくても、「赤い花」のような言葉で検索できます。
-- **メモの書式を整える。** プレーンテキスト、Markdown、HTMLで書けます。MarkdownとHTMLには書式ツールバーがあります。
-- **アプリとしてインストールする。** MITAMA POKKEはPWA対応のWebアプリです。対応ブラウザーでインストールすると、ホーム画面やアプリ一覧から起動できます。
-- **共有メニューからメモを投稿する。** 端末の共有に対応するアプリから、テキスト・リンク・写真・ファイルを送れます。Windows・AndroidではインストールしたWebアプリ、iPhone・MacではMITAMA POKKEのショートカットを使います。 [端末からの共有手順](docs/sharing.md)
-- **自分のCloudflareアカウントで使う。** テキスト中心のメモ約3,000件は、個人利用で無料枠に収めるための目安です。実際の利用量は、添付の容量や検索・索引作成の頻度で変わります。 [Cloudflareの料金と無料枠](https://developers.cloudflare.com/workers/platform/pricing/)
-
-### メモ編集と添付プレビュー
+## メモ編集と添付プレビュー
 
 <img src="assets/readme-note-editor.png" alt="グラフを貼り付けたMarkdownメモの編集画面" width="520">
 

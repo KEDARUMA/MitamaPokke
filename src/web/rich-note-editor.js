@@ -74,7 +74,7 @@ function attachmentImages(resolveImage) {
 }
 
 // WYSIWYGとコードで本文を共有し、閲覧目的の切り替えだけでは原文を変更しない。
-export function setupRichNoteEditor({ host, onChange, resolveImage }) {
+export function setupRichNoteEditor({ host, resolveImage }) {
   const visual = host.querySelector("[data-rich-visual]");
   const code = host.querySelector("[data-rich-code]");
   const notice = host.querySelector("[data-rich-notice]");
@@ -96,6 +96,7 @@ export function setupRichNoteEditor({ host, onChange, resolveImage }) {
   let mode;
   let source = "";
   let visualSource;
+  let visualBaseline;
   let projection;
   let editable = false;
   let preserveLayout = false;
@@ -107,17 +108,15 @@ export function setupRichNoteEditor({ host, onChange, resolveImage }) {
     return projection.prefix + body + projection.suffix;
   }
 
-  function publish(value) {
-    if (value !== source) {
-      source = value;
-      onChange();
-    }
-  }
-
   // 編集した表示用の本文を、現在の保存形式へ戻す。
   function publishVisual() {
-    const value = format === "markdown" ? editor.getMarkdown() : visualHtml();
-    publish(editor.isEmpty && !projection.prefix ? "" : value);
+    if (editor.state.doc.eq(visualBaseline.doc)) {
+      source = visualBaseline.source;
+    } else if (editor.isEmpty && !projection.prefix) {
+      source = "";
+    } else {
+      source = format === "markdown" ? editor.getMarkdown() : visualHtml();
+    }
     visualSource = source;
   }
 
@@ -182,6 +181,7 @@ export function setupRichNoteEditor({ host, onChange, resolveImage }) {
     visualSource = source;
     if (editor) {
       editor.commands.setContent(projection.html, { emitUpdate: false });
+      visualBaseline = { doc: editor.state.doc, source };
       return;
     }
     editor = new Editor({
@@ -203,10 +203,14 @@ export function setupRichNoteEditor({ host, onChange, resolveImage }) {
       onSelectionUpdate({ editor: current }) { updateHeading(current); },
       onUpdate({ editor: current }) {
         updateHeading(current);
-        if (mode !== "visual" || syncing || projection.sourceOnly) return;
+        if (current !== editor || mode !== "visual" || syncing || projection.sourceOnly) return;
         publishVisual();
       },
     });
+    // 文末の空段落などを整える処理は、編集の通知や履歴を残さず読み込み時に済ませる。
+    editor.view.dispatch(editor.state.tr.setMeta("preventUpdate", true).setMeta("addToHistory", false));
+    // 表示用の変換結果と、その変換に使った原文を保存する。
+    visualBaseline = { doc: editor.state.doc, source };
   }
 
   function syncCode() {
@@ -222,7 +226,7 @@ export function setupRichNoteEditor({ host, onChange, resolveImage }) {
           EditorView.contentAttributes.of({ "aria-label": t("ソースコード") }),
           readOnly.of([]),
           EditorView.updateListener.of(update => {
-            if (update.docChanged && !syncing) publish(update.state.doc.toString());
+            if (update.docChanged && !syncing) source = update.state.doc.toString();
           }),
         ],
       });
@@ -371,6 +375,7 @@ export function setupRichNoteEditor({ host, onChange, resolveImage }) {
       format = nextFormat;
       source = value;
       visualSource = undefined;
+      visualBaseline = undefined;
       projection = undefined;
       if (!preserveMode) mode = "visual";
       if (mode === "code") syncCode();
@@ -432,6 +437,7 @@ export function setupRichNoteEditor({ host, onChange, resolveImage }) {
       visual.removeAttribute("tabindex");
       preserveLayout = false;
       projection = undefined;
+      visualBaseline = undefined;
       source = "";
     },
   };
