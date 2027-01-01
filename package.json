@@ -1,6 +1,6 @@
 {
   "name": "mitamapokke",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "ChatGPTから資料を登録・検索する個人向けメモ基盤",
