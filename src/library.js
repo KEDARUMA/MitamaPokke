@@ -33,6 +33,21 @@ const THUMBNAIL = `coalesce(
   ORDER BY relation.path LIMIT 1
 ))`;
 
+// カードの本文を取得するまで、索引にある冒頭を表示する。
+const CARD_EXCERPT_FIELDS = `json_extract(keep.metadata, '$.title') AS keepTitle,
+  (SELECT substr(text.body, 1, 240) FROM original_text AS text
+   WHERE text.original_id = document.id AND text.position = 0) AS cardExcerpt`;
+const CARD_KEEP_JOIN = `LEFT JOIN keep_notes AS keep ON keep.id = item.id AND NOT EXISTS (
+  SELECT 1 FROM note_edits WHERE original_id = item.id
+)`;
+
+// Keepが索引用に付けたタイトルとラベル・添付情報をカード本文から除く。
+function noteCardExcerpt(excerpt, keepTitle) {
+  if (!keepTitle || !excerpt) return excerpt;
+  const body = excerpt.startsWith(keepTitle + "\n\n") ? excerpt.slice(keepTitle.length + 2) : excerpt;
+  return body.split(/\n\n(?:ラベル|添付): /, 1)[0];
+}
+
 // 動画の署名付きURLは、サムネイルの遅延読み込み時に更新できるようにする。
 async function thumbnailFields(env, url, thumbnailId, thumbnailName, thumbnailMime) {
   if (!thumbnailId) return {};
@@ -80,15 +95,12 @@ export async function listLibrary(env, params, url) {
   const [items, labels] = await env.DB.batch([
     env.DB.prepare(`
       SELECT document.*, thumb.id AS thumbnailId, thumb.file_name AS thumbnailName, thumb.mime_type AS thumbnailMime,
-        json_extract(keep.metadata, '$.title') AS keepTitle,
-        (SELECT substr(text.body, 1, 240) FROM original_text AS text
-         WHERE text.original_id = document.id AND text.position = 0) AS excerpt
+        EXISTS (SELECT 1 FROM note_attachments AS relation WHERE relation.note_id = document.id) AS hasAttachments,
+        ${CARD_EXCERPT_FIELDS}
       FROM current_library_documents AS document
       JOIN library_items AS item ON item.id = document.id
       LEFT JOIN library_items AS thumb ON thumb.id = ${THUMBNAIL}
-      LEFT JOIN keep_notes AS keep ON keep.id = item.id AND NOT EXISTS (
-        SELECT 1 FROM note_edits WHERE original_id = item.id
-      )
+      ${CARD_KEEP_JOIN}
       WHERE (document.trashedAt IS NOT NULL) = ?1
         AND (?2 IS NULL OR EXISTS (
           SELECT 1 FROM json_each(document.labels) WHERE value = ?2 OR (
@@ -107,11 +119,8 @@ export async function listLibrary(env, params, url) {
     `),
   ]);
   return {
-    items: await Promise.all(items.results.slice(0, PAGE_SIZE).map(async ({ thumbnailId, thumbnailName, thumbnailMime, keepTitle, ...item }) => {
-      let excerpt = item.excerpt;
-      if (keepTitle && excerpt?.startsWith(keepTitle + "\n\n")) excerpt = excerpt.slice(keepTitle.length + 2);
-      if (keepTitle && excerpt) excerpt = excerpt.split(/\n\n(?:ラベル|添付): /, 1)[0];
-      return { ...item, excerpt, labels: JSON.parse(item.labels),
+    items: await Promise.all(items.results.slice(0, PAGE_SIZE).map(async ({ thumbnailId, thumbnailName, thumbnailMime, keepTitle, cardExcerpt, ...item }) => {
+      return { ...item, excerpt: noteCardExcerpt(cardExcerpt, keepTitle), labels: JSON.parse(item.labels),
         ...await thumbnailFields(env, url, thumbnailId, thumbnailName, thumbnailMime) };
     })),
     labels: labels.results.map(({ name }) => name),
@@ -130,13 +139,16 @@ export async function describeLibraryMatches(env, url, matches) {
       coalesce(document.updatedAt, item.uploaded_at) AS updatedAt,
       coalesce(document.labels, '[]') AS labels, coalesce(document.size, item.size) AS size,
       coalesce(document.mimeType, item.mime_type) AS mimeType,
+      EXISTS (SELECT 1 FROM note_attachments AS relation WHERE relation.note_id = item.id) AS hasAttachments,
+      ${CARD_EXCERPT_FIELDS},
       thumb.id AS thumbnailId, thumb.file_name AS thumbnailName, thumb.mime_type AS thumbnailMime
     FROM library_items AS item LEFT JOIN current_library_documents AS document ON document.id = item.id
     LEFT JOIN library_items AS thumb ON thumb.id = ${THUMBNAIL}
+    ${CARD_KEEP_JOIN}
     WHERE item.id IN (${placeholders})
   `).bind(...matches.map(({ id }) => id)).all();
-  const metadata = new Map(await Promise.all(results.map(async ({ thumbnailId, thumbnailName, thumbnailMime, ...row }) => [row.id, {
-    ...row, labels: JSON.parse(row.labels),
+  const metadata = new Map(await Promise.all(results.map(async ({ thumbnailId, thumbnailName, thumbnailMime, keepTitle, cardExcerpt, ...row }) => [row.id, {
+    ...row, cardExcerpt: noteCardExcerpt(cardExcerpt, keepTitle), labels: JSON.parse(row.labels),
     ...await thumbnailFields(env, url, thumbnailId, thumbnailName, thumbnailMime),
   }])));
   return matches.map((match) => ({ ...match, ...metadata.get(match.id) }));

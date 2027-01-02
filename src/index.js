@@ -5,8 +5,8 @@ import {
 import { checkAccessRequest, usesCloudflareAccess } from "./access-auth.js";
 import { checkOwnerLoginRequest, usesOwnerLogin, usesStandaloneOwnerLogin, withStandaloneOwnerKeys } from "./owner-login.js";
 import { webOAuthIcons } from "./web-oauth-icons.js";
-import { findIndexedText, validateSearchQuery } from "./text-index.js";
-import { consumeMediaIndexQueue, findSemanticOriginals } from "./semantic-index.js";
+import { findIndexedText, findPartialMatchIds, validateSearchQuery } from "./text-index.js";
+import { consumeMediaIndexQueue, embedSearchQuery, findSemanticOriginals, scoreSemanticPassages } from "./semantic-index.js";
 import { reindexExisting, scheduleSearchIndex, searchStatuses } from "./search-index.js";
 import { semanticEnabled } from "./workers-ai.js";
 import { consumeImportQueue, handleNoteImport, recoverBackgroundImports } from "./note-import.js";
@@ -371,15 +371,18 @@ function searchParameters(env, args) {
 }
 
 // 検索結果に現在も取得できる原本へのリンクを付ける。
-async function searchOriginals(env, url, { query, mode }, includeLibrary = false) {
+async function searchOriginals(env, url, { query, mode }, includeLibrary = false, includeMatchDetails = false) {
   const exact = mode === "semantic" ? [] : await findIndexedText(env, query);
   let semantic = [];
+  let searchVector;
   let semanticUnavailable = false;
   if (mode !== "text") {
     try {
-      semantic = await findSemanticOriginals(env, query);
+      searchVector = await embedSearchQuery(env, query);
+      semantic = await findSemanticOriginals(env, searchVector);
     } catch (error) {
       if (mode === "semantic") throw error;
+      searchVector = undefined;
       semanticUnavailable = true;
       if (error instanceof RequestError) console.warn(error.message);
     }
@@ -391,23 +394,89 @@ async function searchOriginals(env, url, { query, mode }, includeLibrary = false
     if (semantic[index]) candidates.push(semantic[index]);
   }
   const matches = await resolveSearchLinks(env, url, candidates);
-  const results = includeLibrary ? await describeLibraryMatches(env, url, matches) : matches;
+  let results = includeLibrary ? await describeLibraryMatches(env, url, matches) : matches;
+  if (includeMatchDetails && results.length) results = await addSearchMatchDetails(env, query, mode, searchVector, results);
+  else results = results.map(({ matchedIds, ...match }) => match);
   return semanticUnavailable ? { results, semanticUnavailable } : { results };
 }
 
-// 部分一致を優先し、意味検索との重複を除いて原本リンクを付ける。
+// 表示される資料とその添付に、同じ検索語での一致の内訳を付ける。
+async function addSearchMatchDetails(env, query, mode, searchVector, matches) {
+  const matchIds = matches.map(({ id }) => id);
+  const { results: attachments } = await env.DB.prepare(`
+    SELECT note_id, attachment_id, path FROM note_attachments
+    WHERE note_id IN (SELECT value FROM json_each(?))
+    ORDER BY note_id, path
+  `).bind(JSON.stringify(matchIds)).all();
+  const ids = [...new Set([...matchIds, ...attachments.map(({ attachment_id }) => attachment_id)])];
+  const [partial, semantic] = await Promise.all([
+    findPartialMatchIds(env, query, ids),
+    searchVector ? scoreSemanticPassages(env, searchVector, ids) : new Map(),
+  ]);
+  const details = new Map(matchIds.map((id) => [id, [{
+    similarity: semantic.get(id)?.score ?? null,
+    partialMatch: partial.has(id),
+  }]]));
+  for (const { note_id, attachment_id, path } of attachments) {
+    details.get(note_id).push({
+      path,
+      similarity: semantic.get(attachment_id)?.score ?? null,
+      partialMatch: partial.has(attachment_id),
+    });
+  }
+  return matches.map(({ matchedIds, ...match }) => {
+    const matchDetails = details.get(match.id);
+    const matchedAttachments = attachments.filter(({ note_id, attachment_id }) => note_id === match.id && (
+      matchedIds.includes(attachment_id) || (mode !== "semantic" && partial.has(attachment_id))
+        || (mode !== "text" && semantic.get(attachment_id)?.eligible)
+    ));
+    const scores = [semantic.get(match.id)?.score,
+      ...matchedAttachments.map(({ attachment_id }) => semantic.get(attachment_id)?.score)]
+      .filter((score) => score != null);
+    return { ...match, matchDetails, matchSimilarity: scores.length ? Math.max(...scores) : null };
+  });
+}
+
+// 一致した添付を参照元メモにまとめてから、重複を除いて原本リンクを付ける。
 async function resolveSearchLinks(env, url, matches) {
+  if (!matches.length) return [];
+  const ids = [...new Set(matches.map(({ id }) => id))];
+  const { results: relations } = await env.DB.prepare(`
+    SELECT DISTINCT relation.attachment_id, relation.note_id
+    FROM note_attachments AS relation
+    JOIN current_library_documents AS parent ON parent.id = relation.note_id
+    WHERE relation.attachment_id IN (SELECT value FROM json_each(?)) AND parent.trashedAt IS NULL
+    ORDER BY relation.note_id
+  `).bind(JSON.stringify(ids)).all();
+  const parents = new Map();
+  for (const { attachment_id, note_id } of relations) {
+    if (!parents.has(attachment_id)) parents.set(attachment_id, []);
+    parents.get(attachment_id).push(note_id);
+  }
   const unique = new Map();
   for (const match of matches) {
-    if (!unique.has(match.id)) unique.set(match.id, match);
+    const targets = parents.get(match.id) ?? [match.id];
+    if (unique.size >= SEARCH_RESULT_LIMIT && !targets.some((id) => unique.has(id))) continue;
+    for (const id of targets) {
+      if (!unique.has(id)) {
+        const { location, ...item } = match;
+        unique.set(id, { ...item, id, ...(id === match.id && location ? { location } : {}), matchedIds: [] });
+      }
+      const group = unique.get(id);
+      if (id === match.id && !group.matchedIds.includes(id)) {
+        group.excerpt = match.excerpt;
+        if (match.location) group.location = match.location;
+      }
+      if (!group.matchedIds.includes(match.id)) group.matchedIds.push(match.id);
+    }
   }
-  const results = await Promise.all([...unique.values()].slice(0, SEARCH_RESULT_LIMIT).map(async ({
-    id, excerpt, location,
+  const results = await Promise.all([...unique.values()].map(async ({
+    id, excerpt, location, matchedIds,
   }) => {
     const object = await env.ORIGINALS.head(id);
     const reference = location ? { location } : {};
     return object ? {
-      ...await describeOriginal(env, url, object), excerpt, ...reference, ...await noteContext(env, url, object, false),
+      ...await describeOriginal(env, url, object), excerpt, ...reference, matchedIds, ...await noteContext(env, url, object, false),
     } : null;
   }));
   return results.filter(Boolean);
@@ -813,7 +882,8 @@ export default {
         } catch {
           throw new RequestError(400, "検索語をJSONで指定してください。");
         }
-        return Response.json(await searchOriginals(env, url, searchParameters(env, args), args?.includeLibrary === true), {
+        return Response.json(await searchOriginals(env, url, searchParameters(env, args),
+          args?.includeLibrary === true, args?.includeMatchDetails === true), {
           headers: { "cache-control": "no-store" },
         });
       }
@@ -839,6 +909,16 @@ export default {
         if (!httpAuthorized) return new Response(null, { status: 401 });
         const object = await requireOriginal(env, originalRoute[1]);
         const result = await describeRegistration(env, url, object, await originalIndexStatuses(env, object));
+        if (url.searchParams.get("information") === "1") {
+          const { results } = await env.DB.prepare(`
+            SELECT passage.search_text FROM semantic_passages AS passage
+            JOIN semantic_index AS state ON state.original_id = passage.original_id
+            WHERE passage.original_id = ? AND state.state = 'indexed'
+              AND passage.modality = 'image' AND passage.search_text IS NOT NULL
+            ORDER BY passage.position
+          `).bind(object.key).all();
+          result.generatedText = results.map(({ search_text }) => search_text).join("\n\n");
+        }
         if (url.searchParams.get("web") === "1") {
           result.webItem = await linkedLibraryItem(env, object.key);
         }

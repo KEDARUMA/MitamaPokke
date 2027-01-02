@@ -22,7 +22,7 @@ function LibraryCard({ item, formatLocation, imageUrl, videoUrl, loadNotePreview
   const menuButton = useRef(null);
   const overlayMenuButton = useRef(null);
   return (
-    <Card render={(props) => <li {...props} />} className="library-card" onClick={(event) => {
+    <Card render={(props) => <li {...props} data-item-id={item.id} />} className="library-card" onClick={(event) => {
       if (!event.target.closest("button, a, summary")) {
         const layout = event.currentTarget.closest(".library-items")?.dataset.layout;
         onOpen(item, layout === "cards" ? overlayMenuButton.current : menuButton.current);

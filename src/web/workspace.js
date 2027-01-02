@@ -9,12 +9,14 @@ import { matchLocation } from "./library-card.jsx";
 import { observeLibraryBoard } from "./library-board.js";
 import { renderPdfThumbnail } from "./pdf-thumbnail.js";
 import { setupAttachmentPreview } from "./attachment-preview.js";
+import { projectRichNote } from "./rich-note-content.js";
 import { setupRichNoteEditor } from "./rich-note-editor.js";
 import { setupShareInbox } from "./share-ui.js";
 import { finishReceivedShare, rememberShareUploads } from "./share-inbox.js";
 import { renderVideoThumbnail } from "./video-thumbnail.js";
 import { attachmentDocumentFormat, attachmentMedia } from "../attachment-types.js";
 import { fileTypeIcon } from "./file-type-icon.js";
+import { setupLabelAutocomplete } from "./label-autocomplete.jsx";
 
 // 新規メモの保存とダウンロードに使うファイル名。
 // 新しいメモのファイル名だけを表示言語に合わせる。
@@ -195,6 +197,9 @@ export function startWorkspace() {
   const attachmentAddNote = element("attachment-detail-add-note");
   const attachmentDetailLabelField = element("attachment-detail-label-field");
   const attachmentDetailLabels = element("attachment-detail-labels");
+  let libraryLabels = [];
+  const refreshLabelSuggestions = [element("document-labels"), attachmentDetailLabels].map((input) =>
+    setupLabelAutocomplete(input, element(`${input.id}-suggestions`), () => libraryLabels));
   const attachmentDetailSave = element("attachment-detail-save");
   const attachmentParent = element("attachment-detail-parent");
   const attachmentParents = element("attachment-detail-parents");
@@ -238,6 +243,7 @@ export function startWorkspace() {
   let libraryItems = [];
   let searchSequence = 0;
   let searchParameters;
+  let librarySort;
   let libraryPollTimer;
   let libraryPolling = false;
   let displayedRevision;
@@ -251,9 +257,42 @@ export function startWorkspace() {
   const boardLayouts = new Map();
 
   // 配置を監視し、描画されたカードが変わったときに監視対象を更新する。
-  function watchBoard(board) {
+  function watchBoard(board, immediate = false) {
     if (!boardLayouts.has(board)) boardLayouts.set(board, observeLibraryBoard(board));
-    boardLayouts.get(board).update();
+    boardLayouts.get(board).update(immediate);
+  }
+
+  // 更新後も残る項目から、ヘッダー直下に近い表示位置を記録する。
+  function captureResultsScroll(container, items, changedId) {
+    const headerBottom = document.querySelector(".site-header").getBoundingClientRect().bottom;
+    const scrollY = window.scrollY;
+    if (scrollY <= 0) return { scrollY: 0 };
+    const remaining = new Set(items.map(({ id }) => id));
+    let anchor;
+    for (const card of container.children) {
+      const id = card.dataset.itemId;
+      if (!remaining.has(id)) continue;
+      const { top, bottom } = card.getBoundingClientRect();
+      const visible = bottom > headerBottom && top < window.innerHeight;
+      // 更新で先頭などに移動した項目より、近くにあった他の項目を優先する。
+      const priority = id === changedId ? 2 : visible ? 0 : 1;
+      const distance = visible ? Math.abs(top - headerBottom) : Math.min(
+        Math.abs(bottom - headerBottom), Math.abs(top - window.innerHeight),
+      );
+      if (!anchor || priority < anchor.priority || (priority === anchor.priority && distance < anchor.distance)) {
+        anchor = { id, top, priority, distance };
+      }
+    }
+    return { anchor, scrollY };
+  }
+
+  // 配置が決まってから同じ項目の高さに戻し、項目がなければ元の座標を使う。
+  function restoreResultsScroll(container, { anchor, scrollY }) {
+    const card = anchor && [...container.children].find(({ dataset }) => dataset.itemId === anchor.id);
+    const top = card?.getBoundingClientRect().top;
+    const current = window.scrollY;
+    const target = top === undefined ? scrollY : current + top - anchor.top;
+    if (target !== current) window.scrollTo({ top: target, behavior: "instant" });
   }
 
   // 初回は既存の原本を取り込み、再登録せずに一覧へ表示する。
@@ -270,15 +309,15 @@ export function startWorkspace() {
   }
 
   // 選んだ表示範囲と並べ替えを維持し、遅い応答で画面を巻き戻さない。
-  async function refreshLibrary(append = false, background = false, fromEditor = false) {
+  async function refreshLibrary({ append = false, background = false, refresh = background, changedId } = {}) {
     if (!append && !background) displayedRevision = undefined;
     const sequence = ++libraryView.sequence;
     const list = element("library-items");
     const more = element("library-more");
-    const previousCount = background ? libraryItems.length : 0;
+    const previousCount = refresh ? libraryItems.length : 0;
     const options = background ? { signal: AbortSignal.timeout(15_000) } : undefined;
     if (!background) more.disabled = true;
-    if (!append && !background) {
+    if (!append && !refresh) {
       libraryItems = [];
       renderCards(list, libraryItems);
       more.hidden = true;
@@ -305,15 +344,21 @@ export function startWorkspace() {
         items.push(...page.items);
         offset = page.nextOffset;
       }
-      if (background && (element("library-browser").hidden || (!fromEditor && !canRefreshResults()))) return false;
+      if ((refresh && element("library-browser").hidden) || (background && !canRefreshResults())) return false;
+      const scroll = refresh ? captureResultsScroll(list, items, changedId) : undefined;
       renderLabelNavigation(element("library-labels"), labels, libraryView.label,
         (label, includeDescendants) => openLibrary(false, label, includeDescendants));
+      if (labels.length !== libraryLabels.length || labels.some((label, index) => label !== libraryLabels[index])) {
+        libraryLabels = labels;
+        for (const refresh of refreshLabelSuggestions) refresh();
+      }
       libraryItems = append ? [...libraryItems, ...items] : items;
-      renderCards(list, libraryItems);
+      renderCards(list, libraryItems, refresh);
       libraryView.offset = offset;
       more.hidden = offset === null;
       showStatus("library-status", list.children.length ? "" :
         libraryView.trash ? t("ゴミ箱は空です。") : t("表示する資料はありません。"));
+      if (scroll) restoreResultsScroll(list, scroll);
       return true;
     } catch (error) {
       if (!background && sequence === libraryView.sequence) showStatus("library-status", error.message, true);
@@ -325,6 +370,12 @@ export function startWorkspace() {
 
   // 検索から戻る際も、選んでいたラベルまたはゴミ箱を開く。
   function openLibrary(trash = false, label = "", includeDescendants = false) {
+    if (librarySort) {
+      element("library-sort").value = librarySort.sort;
+      element("library-direction").value = librarySort.direction;
+      librarySort = undefined;
+    }
+    element("sort-similarity").hidden = true;
     searchSequence += 1;
     searchParameters = undefined;
     searchMatches = [];
@@ -413,10 +464,10 @@ export function startWorkspace() {
         const params = batch ? "?before=" + batch.before : "";
         batch = await request("/api/library/trash/empty" + params, { method: "POST" });
       } while (batch.more);
-      await refreshLibrary();
+      await refreshDocumentResults();
       trashConfirm.close();
     } catch (error) {
-      await refreshLibrary();
+      await refreshDocumentResults();
       showStatus("trash-confirm-status", error.message, true);
     } finally {
       confirmEmptyTrash.disabled = cancelEmptyTrash.disabled = false;
@@ -444,14 +495,14 @@ export function startWorkspace() {
   }
 
   // Reactでカードを更新した後、カードの寸法を計測する。
-  function renderCards(container, items) {
+  function renderCards(container, items, immediate = false) {
     if (documentMenuView && container.contains(documentMenuView.trigger)) closeDocumentMenu();
     renderLibraryCards(container, items, {
       formatLocation: matchLocation, imageUrl: localOriginalUrl, videoUrl: videoThumbnailUrl,
-      loadNotePreview: container.id === "library-items" ? loadLibraryNotePreview : undefined,
+      loadNotePreview: loadLibraryNotePreview,
       onOpen: openLibraryItem, onMenu: openDocumentMenu,
     });
-    watchBoard(container);
+    watchBoard(container, immediate);
   }
 
   // 表示中の資料をゴミ箱へ移動するか、元の一覧へ戻す。
@@ -472,8 +523,7 @@ export function startWorkspace() {
       if (documentMenuView === view) closeDocumentMenu();
       if (editing && opening === documentOpening && documentDialog.open) documentDialog.close();
       if (fromAttachment && attachmentDetail === view && attachmentDialog.open) attachmentDialog.close();
-      if (element("library-search").hidden) await refreshLibrary();
-      else await search();
+      await refreshAfterLocalDocumentChange(item.id);
     } catch (error) {
       if (editing && opening === documentOpening && documentDialog.open) showStatus("document-status", error.message, true);
       else if (fromAttachment && attachmentDetail === view && attachmentDialog.open) showStatus("attachment-detail-status", error.message, true);
@@ -486,6 +536,7 @@ export function startWorkspace() {
   // 専用ダイアログに表示するファイル情報を組み立てる。
   function renderDocumentInformation(item) {
     const values = [
+      [t("ID"), item.id],
       [t("ファイル名"), item.fileName],
       [t("作成日"), item.createdAt == null ? "" : dateFormat.format(item.createdAt)],
       [t("更新日"), item.updatedAt == null ? "" : dateFormat.format(item.updatedAt)],
@@ -502,6 +553,20 @@ export function startWorkspace() {
       detail.textContent = value;
       list.append(title, detail);
     }
+
+    const table = element("document-search-details");
+    const matches = item.matchDetails?.slice(0, 1) ?? [];
+    table.hidden = !matches.length;
+    const rows = matches.map(({ similarity, partialMatch }) => {
+      const row = document.createElement("tr");
+      const score = document.createElement("td");
+      score.textContent = similarity === null ? t("未計算") : similarity.toFixed(6);
+      const partial = document.createElement("td");
+      partial.textContent = partialMatch ? t("一致あり") : t("一致なし");
+      row.append(score, partial);
+      return row;
+    });
+    table.tBodies[0].replaceChildren(...rows);
   }
 
   // メニューを閉じたときは開閉ボタンの状態も戻す。
@@ -588,13 +653,21 @@ export function startWorkspace() {
   }
 
   // HTTPのローカル画面でも、現在のメニューやモーダル内でコピーできるようにする。
-  function copyInCurrentView(text, trigger) {
+  function copyInCurrentView(text, trigger, html) {
     const field = document.createElement("textarea");
     field.className = "visually-hidden";
     field.readOnly = true;
     field.value = text;
     const focus = document.activeElement;
     const host = trigger.closest("#document-menu, dialog") ?? element("app");
+    if (html !== undefined) {
+      field.addEventListener("copy", (event) => {
+        if (!event.clipboardData) return;
+        event.clipboardData.setData("text/plain", text);
+        event.clipboardData.setData("text/html", html);
+        event.preventDefault();
+      }, { once: true });
+    }
     host.append(field);
     try {
       field.focus({ preventScroll: true });
@@ -606,16 +679,23 @@ export function startWorkspace() {
     }
   }
 
-  // リンクと本文を同じクリップボード処理でコピーする。
-  async function copyText(text, trigger) {
-    if (navigator.clipboard?.writeText) {
-      try {
+  // 書式付き本文は、貼り付け先に合わせて使えるように表示用HTMLと原文を同時にコピーする。
+  async function copyText(text, trigger, html) {
+    try {
+      if (html !== undefined && navigator.clipboard?.write && typeof ClipboardItem === "function") {
+        await navigator.clipboard.write([new ClipboardItem({
+          "text/plain": new Blob([text], { type: "text/plain" }),
+          "text/html": new Blob([html], { type: "text/html" }),
+        })]);
+        return true;
+      }
+      if (html === undefined && navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(text);
         return true;
-      } catch {}
-    }
+      }
+    } catch {}
     try {
-      return copyInCurrentView(text, trigger);
+      return copyInCurrentView(text, trigger, html);
     } catch {
       return false;
     }
@@ -711,7 +791,7 @@ export function startWorkspace() {
       await new Promise(resolve => setTimeout(resolve, 250));
       if (attachmentDetail === view) {
         attachmentDialog.close();
-        void refreshDocumentResults();
+        void refreshDocumentResults(view.item.id);
       }
     } catch (error) {
       attachmentDetailLabels.disabled = false;
@@ -904,6 +984,7 @@ export function startWorkspace() {
     const filename = document.createElement("span");
     const fallback = attachmentPlaceholder(name, kind);
     const remove = document.createElement("button");
+    const information = document.createElement("button");
     const controller = new AbortController();
     let objectUrl;
     let thumbnail;
@@ -926,7 +1007,22 @@ export function startWorkspace() {
     remove.append(uiIcon("close"));
     remove.addEventListener("click", () => removeAttachment(file, saved));
     card.append(fallback, open);
-    if (removable) card.append(remove);
+    if (removable) {
+      information.type = "button";
+      information.className = "attachment-information";
+      information.title = t("インフォメーション");
+      information.setAttribute("aria-label", information.title);
+      information.setAttribute("aria-haspopup", "dialog");
+      information.setAttribute("aria-controls", "document-information-dialog");
+      information.append(uiIcon("info"));
+      information.addEventListener("click", () => {
+        const match = saved && activeDocument?.matchDetails?.find((detail) => detail.path === file.path);
+        const item = saved ? { ...file, ...(match ? { matchDetails: [match] } : {}) }
+          : { fileName: file.name, mimeType: file.type, size: file.size };
+        openDocumentInformation({ item, trigger: information });
+      });
+      card.append(remove, information);
+    }
     if (previewable && kind === "pdf" && file.size <= pdfPreviewBytes) {
       const canvas = document.createElement("canvas");
       thumbnail = canvas;
@@ -1183,8 +1279,20 @@ export function startWorkspace() {
   }
 
   // 一覧のラベルや検索語を維持したまま表示を更新する。
-  function refreshDocumentResults() {
-    return element("library-search").hidden ? refreshLibrary() : search();
+  function refreshDocumentResults(changedId) {
+    const options = { refresh: true, changedId };
+    return element("library-search").hidden ? refreshLibrary(options) : search(undefined, options);
+  }
+
+  // 操作直後の一覧更新に含まれた変更番号を記録し、同じ変更の再取得を防ぐ。
+  async function refreshAfterLocalDocumentChange(changedId) {
+    let revision;
+    try {
+      ({ revision } = await request("/api/library/revision", { signal: AbortSignal.timeout(10_000) }));
+    } catch {}
+    const refreshed = await refreshDocumentResults(changedId);
+    if (refreshed && Number.isSafeInteger(revision)) displayedRevision = revision;
+    return refreshed;
   }
 
   // 一覧の操作中やモーダルの表示中は、カードやメニューを差し替えない。
@@ -1244,7 +1352,8 @@ export function startWorkspace() {
   // 表示中の検索条件や一覧のページ数を引き継いで読み直す。
   async function refreshVisibleResults(revision) {
     if (revision === displayedRevision || !canRefreshResults()) return;
-    const refreshed = element("library-search").hidden ? await refreshLibrary(false, true) : await search(undefined, true);
+    const options = { background: true };
+    const refreshed = element("library-search").hidden ? await refreshLibrary(options) : await search(undefined, options);
     if (refreshed) displayedRevision = revision;
   }
 
@@ -1318,8 +1427,8 @@ export function startWorkspace() {
     }
     showRegistrationIndex(result);
     closeSavedDocument();
-    await refreshDocumentResults();
-    if (registrationIndex === result && indexing(result)) void monitorIndex(result);
+    await refreshAfterLocalDocumentChange(item.id);
+    if (registrationIndex === result && indexing(result)) void monitorIndex(result, false);
   }
 
   // 本番の状態を読み直し、画面の開閉やスリープから進捗を復元する。
@@ -1775,7 +1884,7 @@ export function startWorkspace() {
     return localOriginalUrl(url);
   }
 
-  // 一覧カードを開くときに、本文プレビューだけを取得する。
+  // 一覧・検索結果のカードで、本文プレビューだけを取得する。
   function loadLibraryNotePreview(id, signal) {
     return request("/api/notes/" + id + "/preview", { signal });
   }
@@ -2029,7 +2138,7 @@ export function startWorkspace() {
   }
 
   // 登録画面を閉じたあとも索引化を確認し、終了したら表示中の結果を更新する。
-  async function monitorIndex(value) {
+  async function monitorIndex(value, refreshWhenReady = true) {
     try {
       for (let attempt = 0; attempt < 24 && indexing(value); attempt += 1) {
         await new Promise((resolve) => setTimeout(resolve, 350));
@@ -2040,7 +2149,7 @@ export function startWorkspace() {
         showRegistrationIndex(value);
       }
       if (indexing(value)) showRegistrationIndex({ ...value, checkAgain: true });
-      else await refreshDocumentResults();
+      else if (refreshWhenReady) await refreshDocumentResults();
     } catch (error) {
       if (registrationIndex === value) {
         showRegistrationIndex({ ...value, checkAgain: true });
@@ -2104,8 +2213,7 @@ export function startWorkspace() {
       if (lastSaved) {
         const index = pendingIndex ?? lastSaved;
         showRegistrationIndex(index);
-        if (element("library-search").hidden) await refreshLibrary();
-        else if (searchParameters) await search(undefined, true);
+        await refreshDocumentResults();
         if (registrationIndex === index && indexing(index)) void monitorIndex(index);
       }
     } finally {
@@ -2183,7 +2291,7 @@ export function startWorkspace() {
         });
         history.replaceState(null, "", "/");
         closeSavedDocument();
-        await refreshDocumentResults();
+        await refreshAfterLocalDocumentChange();
         return;
       } else {
         const form = noteForm(format, content, NOTE_FILE_NAMES[format], true);
@@ -2210,15 +2318,16 @@ export function startWorkspace() {
     }
     showRegistrationIndex(result);
     closeSavedDocument();
-    await refreshDocumentResults();
-    if (registrationIndex === result && indexing(result)) void monitorIndex(result);
+    await refreshAfterLocalDocumentChange();
+    if (registrationIndex === result && indexing(result)) void monitorIndex(result, false);
   }
 
-  // 検索結果も通常の一覧と同じ項目で並べ替えて表示する。
-  function renderSearchMatches() {
+  // 検索結果を類似度または一覧と同じ項目で並べ替える。
+  function renderSearchMatches(immediate = false) {
     const sort = element("library-sort").value;
     const direction = element("library-direction").value === "asc" ? 1 : -1;
     const searchValue = {
+      similarity: (item) => item.matchSimilarity,
       updated: (item) => item.updatedAt,
       created: (item) => item.createdAt,
       name: (item) => item.name,
@@ -2233,14 +2342,15 @@ export function startWorkspace() {
       const difference = typeof first === "number" ? first - second : textOrder.compare(first, second);
       return difference * direction || a.id.localeCompare(b.id);
     });
-    renderCards(element("results"), ordered);
+    renderCards(element("results"), ordered, immediate);
   }
 
   // 検索は上部バーから実行し、結果のカードから資料を開けるようにする。
-  async function search(event, background = false) {
+  async function search(event, { background = false, refresh = background, changedId } = {}) {
     event?.preventDefault();
-    const params = background ? searchParameters : {
-      query: element("query").value.trim(), mode: semanticEnabled ? element("search-mode").value : "text", includeLibrary: true,
+    const params = refresh ? searchParameters : {
+      query: element("query").value.trim(), mode: semanticEnabled ? element("search-mode").value : "text",
+      includeLibrary: true, includeMatchDetails: true,
     };
     const button = element("search-button");
     if (button.disabled || !params) return false;
@@ -2249,12 +2359,18 @@ export function startWorkspace() {
       return false;
     }
     const sequence = ++searchSequence;
-    if (!background) {
+    if (!background) button.disabled = true;
+    if (!refresh) {
+      if (element("library-search").hidden) {
+        librarySort = { sort: element("library-sort").value, direction: element("library-direction").value };
+      }
+      element("sort-similarity").hidden = params.mode === "text";
+      element("library-sort").value = params.mode === "text" ? "updated" : "similarity";
+      element("library-direction").value = "desc";
       displayedRevision = undefined;
       searchParameters = params;
       searchMatches = [];
       renderSearchMatches();
-      button.disabled = true;
       element("library-browser").hidden = true;
       element("library-search").hidden = false;
       element("board-compose").hidden = true;
@@ -2275,19 +2391,29 @@ export function startWorkspace() {
       });
       if (sequence !== searchSequence || (background && !canRefreshResults())) return false;
       const message = matches.length ? t("{count}件見つかりました。", { count: numberFormat.format(matches.length) }) : t("一致する資料がありません。");
+      searchMatches = matches.map((match) => {
+        const item = {
+          name: match.sourceNote?.title || match.keep?.title || match.fileName,
+          labels: [],
+          manageable: 0,
+          ...match,
+        };
+        // メモカードには一覧と同じ冒頭を渡し、書式付きプレビューを読み込む。
+        return isNoteItem(item) ? { ...item, excerpt: item.cardExcerpt, location: undefined } : item;
+      });
+      const list = element("results");
+      const scroll = refresh ? captureResultsScroll(list, searchMatches, changedId) : undefined;
       showStatus("search-status", semanticUnavailable ? message + " " + t("意味検索は利用できず、部分一致のみの結果です。") : message,
         semanticUnavailable);
       element("search-status").classList.toggle("visually-hidden", matches.length > 0 && !semanticUnavailable);
-      searchMatches = matches.map((match) => ({
-        name: match.sourceNote?.title || match.keep?.title || match.fileName,
-        labels: [],
-        manageable: 0,
-        ...match,
-      }));
-      renderSearchMatches();
+      renderSearchMatches(refresh);
+      if (scroll) restoreResultsScroll(list, scroll);
       return true;
     } catch (error) {
-      if (!background && sequence === searchSequence) showStatus("search-status", error.message, true);
+      if (!background && sequence === searchSequence) {
+        element("search-status").classList.remove("visually-hidden");
+        showStatus("search-status", error.message, true);
+      }
       return false;
     } finally {
       if (!background && sequence === searchSequence) button.disabled = false;
@@ -2386,7 +2512,7 @@ export function startWorkspace() {
       }
     });
   }
-  element("library-more").addEventListener("click", () => refreshLibrary(true));
+  element("library-more").addEventListener("click", () => refreshLibrary({ append: true }));
   element("library-cards").addEventListener("click", () => setLibraryLayout("cards"));
   element("library-list").addEventListener("click", () => setLibraryLayout("list"));
   const documentInformation = element("document-information-dialog");
@@ -2398,8 +2524,21 @@ export function startWorkspace() {
     renderDocumentInformation(view.item);
     const source = element("document-information-source");
     source.replaceChildren();
+    const generated = element("document-generated-text");
+    generated.hidden = true;
+    const generatedContent = generated.querySelector(".document-generated-content");
+    generatedContent.replaceChildren();
     showStatus("document-information-status", "");
     documentInformation.showModal();
+    if (view.item.id) {
+      request("/api/files/" + view.item.id + "?information=1").then(({ generatedText }) => {
+        if (informationView !== view || !documentInformation.open || !generatedText) return;
+        generatedContent.innerHTML = projectRichNote(generatedText, "markdown").html;
+        generated.hidden = false;
+      }, (error) => {
+        if (informationView === view && documentInformation.open) showStatus("document-information-status", error.message, true);
+      });
+    }
     view.details?.then((metadata) => {
       if (informationView !== view || !documentInformation.open) return;
       if (metadata.keep || metadata.sourceNote) source.append(importedDetails(metadata));
@@ -2445,8 +2584,9 @@ export function startWorkspace() {
   noteCopyContent.addEventListener("click", async () => {
     const draft = noteDraft;
     if (!draft || noteCopyContent.hidden || noteCopyContent.disabled) return;
-    const text = draft.format === "text" ? editorContent("text") : richEditor.convert("text");
-    const copied = await copyText(text, noteCopyContent);
+    const text = editorContent(draft.format);
+    const html = draft.format === "text" ? undefined : projectRichNote(text, draft.format).html;
+    const copied = await copyText(text, noteCopyContent, html);
     if (noteDraft !== draft || !documentDialog.open) return;
     showStatus("document-status", copied ? t("本文をコピーしました。") : t("本文をコピーできませんでした。"), !copied);
   });
@@ -2461,7 +2601,7 @@ export function startWorkspace() {
         method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ pinned }),
       });
       draft.note.pinnedAt = pinnedAt;
-      void refreshLibrary(false, true, true);
+      void refreshDocumentResults(activeDocument.id);
       if (noteDraft === draft && documentDialog.open) {
         showStatus("document-status", pinned ? t("メモをピン留めしました。") : t("ピン留めを解除しました。"));
       }

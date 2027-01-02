@@ -1,15 +1,29 @@
-<h1>
+<h1 align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/mitamapokke-readme-title-dark.svg">
     <img src="assets/mitamapokke-readme-title.svg" alt="MITAMA POKKE" width="336" height="44">
   </picture>
 </h1>
 
-![MITAMA POKKE library showing nested labels in the sidebar and a grid of notes with photo previews](assets/readme-library.png)
+<h2 align="center">Save notes from ChatGPT and find photos and videos in your own words</h2>
 
-MITAMA POKKE is an AI-first personal notes app. Save notes from AI chat, find notes and attachments by describing what you remember, and bring over your existing notes from Google Keep.
+<p align="center">An AI-first personal notes app that runs on your own Cloudflare account.</p>
 
-[日本語](README-ja.md) · [ChatGPT setup](#use-mitama-pokke-from-chatgpt) · [Move from Google Keep](#move-your-notes-from-google-keep) · [Technical guide](docs/technical-guide.md)
+<p align="center">
+  <img src="assets/readme-library.png" width="880" alt="MITAMA POKKE library showing nested labels and notes with photo previews">
+</p>
+
+<p align="center">
+  <a href="https://deploy.workers.cloudflare.com/?url=https%3A%2F%2Fgithub.com%2FKEDARUMA%2FMitamaPokke"><img src="https://deploy.workers.cloudflare.com/button" alt="Deploy to Cloudflare"></a>
+</p>
+
+<p align="center">
+  <a href="#deploy-to-your-cloudflare-account">Deployment guide</a> ·
+  <a href="#use-mitama-pokke-from-chatgpt">ChatGPT setup</a> ·
+  <a href="#move-your-notes-from-google-keep">Move from Google Keep</a> ·
+  <a href="docs/technical-guide.md">Technical guide</a> ·
+  <a href="README-ja.md" lang="ja">日本語</a>
+</p>
 
 [![Latest GitHub release](https://img.shields.io/github/v/release/KEDARUMA/MitamaPokke?sort=date&logo=github&color=225840)](https://github.com/KEDARUMA/MitamaPokke/releases/latest)
 [![GitHub stars](https://img.shields.io/github/stars/KEDARUMA/MitamaPokke?logo=github)](https://github.com/KEDARUMA/MitamaPokke/stargazers)
@@ -35,33 +49,25 @@ Semantic search (RAG) finds notes and supported files by what they contain. Try 
 
 ## Use it on your phone or computer
 
-Open MITAMA POKKE in a browser or install it as a Progressive Web App (PWA) to launch it from your home screen or app launcher.
+MITAMA POKKE is a progressive web app (PWA) you can open in a browser. Install it from your browser to launch it from your home screen or app launcher and use it like a desktop or mobile app.
 
-Save from apps that support system sharing using the installed web app on Android or Windows, or the shortcut on iPhone or Mac. [Device sharing guide](docs/sharing.md)
+## Save notes from an app’s Share menu
+
+On Android (Chrome) and Windows (Edge), you can share to MITAMA POKKE after installing the web app. On iPhone and Mac, use the shortcut to save notes from the Share menu. [Device sharing guide](docs/sharing.md)
 
 ## Your notes in your own Cloudflare account
 
-Notes and attachments live in the Cloudflare account you deploy to. Around 1,000 mostly text notes is a reasonable starting point for staying within the free allowances. Usage depends on your attachments and how often you search and index content. [Cloudflare pricing and free allowances](https://developers.cloudflare.com/workers/platform/pricing/)
+Your notes and attachments are stored in your own Cloudflare account. As a guide, the free storage allowance covers about 19,500 short text notes or 9,700 short notes with one image each. Usage depends on the size and number of attachments and how often you search and index content. [Cloudflare free allowances](docs/cloudflare-free-tier.md)
 
-You’ll need a Cloudflare account. Use the **Deploy to Cloudflare** button below to get started.
+You’ll need a Cloudflare account. Once you have one, follow the [deployment guide](#deploy-to-your-cloudflare-account).
 
 ## Deploy to your Cloudflare account
 
-[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https%3A%2F%2Fgithub.com%2FKEDARUMA%2FMitamaPokke)
-
-1. Select the button, authorize GitHub and Cloudflare, and choose your own Cloudflare account. If you are new to R2, enable it in Cloudflare. [Get started with R2](https://developers.cloudflare.com/r2/get-started/)
+1. Select **Deploy to Cloudflare** at the top of this page, authorize GitHub and Cloudflare, and choose your own Cloudflare account. If you are new to R2, enable it in Cloudflare. [Get started with R2](https://developers.cloudflare.com/r2/get-started/)
 2. Enter a private 20- to 64-character `INITIAL_SETUP_CODE` in the deployment form. A password manager can generate it.
 3. Open your Worker URL and enter the same setup code. Register an ID and password to start saving and searching notes and files in your browser.
 
 For ChatGPT or device sharing, follow the [setup CLI guide](docs/technical-guide.md#deploy-with-the-setup-cli).
-
-## Note editor and attachment previews
-
-<img src="assets/readme-note-editor.png" alt="Markdown note editor with charts and image attachments" width="520">
-
-![Video preview with playback speed, skip controls, and a seek bar](assets/readme-video-preview.png)
-
-![In-app preview of a photo of a red dahlia](assets/readme-image-preview.png)
 
 ## Why I built MITAMA POKKE
 

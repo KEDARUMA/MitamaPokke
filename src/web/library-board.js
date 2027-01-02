@@ -38,11 +38,17 @@ export function observeLibraryBoard(board) {
   };
   const observer = new ResizeObserver(schedule);
   return {
-    update() {
+    update(immediate = false) {
       observer.disconnect();
       observer.observe(board);
       for (const card of board.children) observer.observe(card);
-      schedule();
+      if (immediate) {
+        cancelAnimationFrame(frame);
+        frame = undefined;
+        packBoard(board);
+      } else {
+        schedule();
+      }
     },
     release() {
       observer.disconnect();

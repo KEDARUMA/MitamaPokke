@@ -49,13 +49,17 @@ RAG検索でメモや対応形式のファイルを内容から探せます。�
 
 ## あらゆる端末に対応
 
-ブラウザーで開けるPWAです。対応ブラウザーからインストールすれば、ホーム画面やアプリ一覧から起動できます。
+ブラウザーで開けるPWAです。ブラウザーからインストールすれば、ホーム画面やアプリ一覧から起動できデスクトップ／ストアーアプリのように動きます。
 
-Android・WindowsはインストールしたWebアプリ、iPhone・Macはショートカットを使い、端末の共有に対応するアプリからメモを投稿できます。 [端末からの共有手順](docs/sharing.md)
+## あらゆるアプリの「共有」からメモを送信
+
+Android（Chrom）・Windows（Edge）ではインストール後に共有が使えるようになります。
+iPhone・Macではショートカットを使い、共有からメモを投稿できます。 [端末からの共有手順](docs/sharing.md)
 
 ## 自分専用のメモ基盤
 
-メモや添付の保存先は、自分のCloudflareアカウントです。テキスト中心のメモ約1,000件なら、無料枠で使う目安になります。添付容量や検索・索引作成の頻度によって利用量は変わります。 [Cloudflareの料金と無料枠](https://developers.cloudflare.com/workers/platform/pricing/)
+メモや添付の保存先は、自分のCloudflareアカウントです。
+無料枠の保存件数は、短いテキストのメモなら約19,500件、画像を1枚添付した短いメモなら約9,700件が目安です。添付の容量や数、検索・索引作成の頻度によって利用量は変わります。 [Cloudflareの無料枠](docs/cloudflare-free-tier-ja.md)
 
 利用にはCloudflareアカウントが必要です。アカウントを用意したら、[導入手順](#自分のcloudflareアカウントにデプロイする)に沿って始められます。
 
@@ -66,14 +70,6 @@ Android・WindowsはインストールしたWebアプリ、iPhone・Macはショ
 3. デプロイ完了後に自分の公開URLを開き、同じ初期設定コードを入力します。専用のIDとパスワードを登録すると、ブラウザーでメモやファイルを登録・検索できます。
 
 ChatGPT連携や端末の共有メニューも使う場合は、[セットアップCLIの手順](docs/technical-guide-ja.md#セットアップcliでデプロイ)に従ってください。
-
-## メモ編集と添付プレビュー
-
-<img src="assets/readme-note-editor.png" alt="グラフを貼り付けたMarkdownメモの編集画面" width="520">
-
-![再生速度やスキップを操作できる動画プレビュー](assets/readme-video-preview.png)
-
-![赤いダリアの写真を表示したアプリ内プレビュー](assets/readme-image-preview.png)
 
 ## MITAMA POKKEを作った理由
 

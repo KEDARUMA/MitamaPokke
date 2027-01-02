@@ -158,6 +158,7 @@ h3 { font-size: 1rem; overflow-wrap: anywhere; }
 .library-items[data-layout="list"] .library-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; padding-block: .72rem; }
 .card-more { flex: 0 0 auto; margin-left: auto; min-height: 1.6rem; padding: 0 .4rem; border: 0; color: var(--muted); }
 .library-items[data-layout="list"] .card-excerpt { -webkit-line-clamp: 1; }
+.library-items[data-layout="list"] .card-excerpt-no-attachments { -webkit-line-clamp: 10; }
 /* サムネイル非対応のカードは、形式アイコンの下にファイル名を表示する。 */
 .library-items[data-layout="cards"] .library-card:has(.card-file-type-frame) {
   gap: 0; padding-block-end: calc(.82rem - var(--card-media-bleed));
@@ -362,6 +363,18 @@ dialog::backdrop { background: rgb(22 33 28 / 46%); touch-action: none; }
 .attachment-gallery :is(.attachment-open, .attachment-remove):focus-visible {
   outline: 1px solid #fff; outline-offset: -3px;
 }
+.attachment-drop-area .attachment-caption { background: rgb(255 255 255 / 30%); color: #000; }
+.attachment-drop-area .attachment-remove,
+.attachment-drop-area .attachment-information {
+  position: absolute; inset: .3rem .3rem auto auto; display: grid; place-items: center;
+  min-height: 2rem; width: 2rem; padding: 0; border: 0;
+  background: rgb(255 255 255 / 30%); color: #000;
+}
+.attachment-drop-area .attachment-information { top: 2.6rem; }
+.attachment-drop-area :is(.attachment-remove, .attachment-information):hover { background: rgb(255 255 255 / 45%); }
+.attachment-drop-area :is(.attachment-remove, .attachment-information):focus-visible {
+  outline: 1px solid #000; outline-offset: -3px;
+}
 .attachment-preview {
   --playback-navigation-fade: 650ms;
   width: min(72rem, calc(100% - 1rem)); height: min(52rem, calc(100dvh - 1rem));
@@ -529,6 +542,14 @@ dialog::backdrop { background: rgb(22 33 28 / 46%); touch-action: none; }
 }
 .note-menu-panel:popover-open { display: grid; gap: .45rem; }
 .note-menu-panel .status:empty { display: none; }
+.note-menu-panel.label-suggestions {
+  box-sizing: border-box; padding: .2rem; overscroll-behavior: contain;
+}
+.note-menu-panel.label-suggestions:popover-open { display: block; }
+.label-suggestions [role="option"] {
+  padding: .45rem .6rem; border-radius: .4rem; overflow-wrap: anywhere; cursor: pointer;
+}
+.label-suggestions [role="option"]:is([aria-selected="true"], :hover) { background: var(--accent-tint); color: var(--accent); }
 #note-images > summary > .icon-label { vertical-align: middle; }
 button[aria-controls="document-menu"][aria-expanded="true"] { background: var(--accent-tint); color: var(--accent); }
 .note-close-confirmation {
@@ -555,6 +576,22 @@ button[aria-controls="document-menu"][aria-expanded="true"] { background: var(--
 .document-information-dialog dt { color: var(--muted); }
 .document-information-dialog dd { margin: 0; overflow-wrap: anywhere; }
 .document-information-dialog { width: min(22rem, calc(100% - 2rem)); }
+.document-information-dialog .dialog-heading button { border: 0; }
+#document-information-dialog .dialog-heading { padding-right: 2.55rem; }
+#document-information-dialog .dialog-heading form { position: absolute; top: .5rem; right: .5rem; }
+#document-information-dialog .dialog-heading button { width: 2.55rem; height: 2.55rem; padding: 0; }
+.document-generated-text { margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--line); }
+.document-generated-text h3 { margin: 0 0 .35rem; font-size: .9rem; font-weight: 700; }
+.document-generated-content { overflow-wrap: anywhere; font-size: .9rem; }
+.document-generated-content p { margin: .5rem 0; }
+.document-generated-content :is(ul, ol) { margin: .5rem 0; padding-inline-start: 1.5rem; }
+.document-generated-content ul { list-style: disc; }
+.document-generated-content ol { list-style: decimal; }
+.document-search-details { width: 100%; margin-top: 1rem; border-collapse: collapse; border-top: 1px solid var(--line); font-size: .85rem; }
+.document-search-details th,
+.document-search-details td { padding: .1rem .3rem; text-align: start; }
+.document-search-details th { padding-top: .4rem; }
+.document-search-details td:first-child { font-variant-numeric: tabular-nums; }
 .parent-notes-list { display: grid; gap: .4rem; }
 .parent-notes-list button { width: 100%; text-align: start; overflow-wrap: anywhere; }
 .dialog-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: .75rem; margin-bottom: 1rem; }

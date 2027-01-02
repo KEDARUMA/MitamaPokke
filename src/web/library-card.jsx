@@ -143,11 +143,11 @@ export function LibraryCardBody({ item, formatLocation, imageUrl, videoUrl, rend
       observer.disconnect();
       controller.abort();
     };
-  }, [item.id, loadNotePreview, note, number]);
+  }, [item.id, item.updatedAt, loadNotePreview, note, number]);
 
   const hasPreview = Boolean(preview || text || (note && loadNotePreview && number === undefined));
   const textContent = hasPreview ? (
-    <span className={`card-excerpt${!preview || preview.format === "text" ? " card-excerpt-plain" : ""}`} ref={previewTarget}>
+    <span className={`card-excerpt${!preview || preview.format === "text" ? " card-excerpt-plain" : ""}${note && !item.hasAttachments ? " card-excerpt-no-attachments" : ""}`} ref={previewTarget}>
       {preview ? previewNodes(documentView(preview.source, preview.format).nodes)
         : text ? <>{number === undefined ? "" : number + ". "}{text}</> : null}
       {preview?.truncated && <span className="card-preview-ellipsis">…</span>}

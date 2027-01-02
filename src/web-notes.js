@@ -280,6 +280,13 @@ async function saveNote(form, env, preserveLayout = false) {
     preserveLayout ? "mcp-markdown" : "web-note", format, fileName, await digest(bytes),
     attachments.map(({ path, id: imageId }) => [path, imageId]).sort(),
   ]));
+  // 同じメモの再送では旧形式の添付IDも引き継ぎ、別メモの添付とは区別する。
+  const previousAttachments = await noteAttachments(env, id);
+  for (const file of attachments.slice(existing.length)) {
+    if (file.object) continue;
+    const previous = previousAttachments.find((item) => item.path === file.path && item.id === file.id);
+    if (!previous) file.id = await originalId(JSON.stringify(["note-attachment", id, file.path, file.id]));
+  }
   const originals = new Map();
   for (const { id: imageId, path, data, type, object } of attachments.slice(existing.length)) {
     if (!originals.has(imageId)) {
@@ -296,10 +303,10 @@ async function saveNote(form, env, preserveLayout = false) {
     ...searchSourceStatements(env.DB, id, [{ text: projection.text || fileName }]),
     ...[...originals.values()].map((object) => catalogStatement(env.DB, object)),
     ...attachmentStatements(env.DB, id, attachments),
+    ...[...new Set(attachments.map((file) => file.id))].map((attachmentId) => env.DB.prepare(
+      "UPDATE library_items SET attachment_only = 1, keep_standalone = 0 WHERE id = ?",
+    ).bind(attachmentId)),
   ];
-  if (existing.length) statements.push(env.DB.prepare(
-    "UPDATE library_items SET keep_standalone = 0 WHERE id = ?",
-  ).bind(existing[0].id));
   if (labels.length) statements.push(env.DB.prepare(
     "UPDATE library_items SET labels_override = ? WHERE id = ? AND labels_override IS NULL",
   ).bind(JSON.stringify(labels), id));
@@ -475,6 +482,10 @@ export async function saveNoteEdit(request, env, note) {
   const removals = existing.filter(removed);
   const retained = existing.filter((file) => !removed(file));
   const additions = newAttachmentPaths(uploads, retained);
+  // 内容が同じでも、別メモや別の位置に追加された添付は別の原本として保存する。
+  for (const file of additions) {
+    if (!file.object) file.id = await originalId(JSON.stringify(["note-attachment", id, file.path, file.id]));
+  }
   if (!hasContent && !additions.length && !removals.length) {
     if (!labels) return { saved: { id, version: expected }, attachments: [] };
     const saved = await db.prepare(`
@@ -538,6 +549,9 @@ export async function saveNoteEdit(request, env, note) {
     ).bind(id, file.path, file.id, id, version)),
     ...attachments.map((object) => catalogStatement(db, object, guard, [id, version])),
     ...attachmentStatements(db, id, additions, guard, [id, version]),
+    ...[...new Set(additions.map((file) => file.id))].map((attachmentId) => db.prepare(
+      `UPDATE library_items SET attachment_only = 1, keep_standalone = 0 WHERE id = ? AND ${guard}`,
+    ).bind(attachmentId, id, version)),
   );
   const [saved] = await db.batch(statements);
   if (!saved.meta.changes) throw new RequestError(409, conflict);

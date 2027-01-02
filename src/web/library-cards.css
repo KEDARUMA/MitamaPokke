@@ -74,6 +74,7 @@
   .library-items[data-layout="cards"] .library-card .card-more-overlay { opacity: 1; visibility: visible; }
 }
 .card-excerpt { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 4; margin-top: .12rem; font-size: .84rem; font-weight: 400; line-height: 1.2; white-space: normal; }
+.card-excerpt-no-attachments { -webkit-line-clamp: 10; }
 .card-excerpt-plain { white-space: pre-wrap; }
 .card-preview-block, .card-preview-list, .card-preview-list-item { display: block; }
 .card-preview-block { margin: 0; }

@@ -9,7 +9,8 @@ const INDEX_LEASE_MS = 5 * 60 * 1000;
 const CHUNK_SIZE = 128 * 1024;
 const MAX_QUERY_LENGTH = 120;
 const CHUNK_OVERLAP = MAX_QUERY_LENGTH * 2;
-const SEARCH_LIMIT = 10;
+// 添付をメモに集約する前に、複数添付で候補枠が埋まらないよう確保する。
+const SEARCH_LIMIT = 130;
 
 // ファイル名で識別する拡張子と、内容をテキストとして扱うメディア型。
 const TEXT_EXTENSION = /\.(txt|md|markdown|csv|tsv|json|xml|log)$/i;
@@ -140,9 +141,8 @@ export function validateSearchQuery(value) {
   return query;
 }
 
-// D1の本文・説明文・ファイル名・ラベルを同じ部分一致で検索する。
-export async function findIndexedText(env, query) {
-  const { results } = await env.DB.prepare(`
+// 本文・説明文・ファイル名・ラベルを、検索結果と一致の内訳で共用する。
+const TEXT_SEARCH_CONTENT = `
     WITH needle AS (SELECT lower(?) AS value), indexed_content AS (
       SELECT text.original_id AS id, text.body, state.updated_at, text.position, 0 AS priority,
         CASE WHEN text.document_page IS NOT NULL THEN json_object('page', text.document_page) END AS location
@@ -167,7 +167,13 @@ export async function findIndexedText(env, query) {
       FROM current_library_documents AS document, json_each(document.labels) AS label WHERE label.type = 'text'
     ), content AS (
       SELECT * FROM indexed_content UNION ALL SELECT * FROM metadata_content
-    ), matches AS (
+    )
+`;
+
+// D1の検索索引から、資料ごとに最初の一致箇所を返す。
+export async function findIndexedText(env, query) {
+  const { results } = await env.DB.prepare(`
+    ${TEXT_SEARCH_CONTENT}, matches AS (
       SELECT content.*, instr(lower(content.body), needle.value) AS hit,
         row_number() OVER (PARTITION BY content.id ORDER BY content.priority, content.position) AS rank
       FROM content, needle
@@ -181,4 +187,15 @@ export async function findIndexedText(env, query) {
     ...result,
     ...(location ? { location: JSON.parse(location) } : {}),
   }));
+}
+
+// 表示対象の資料について、件数上限を適用せず部分一致の有無を求める。
+export async function findPartialMatchIds(env, query, ids) {
+  const { results } = await env.DB.prepare(`
+    ${TEXT_SEARCH_CONTENT}
+    SELECT DISTINCT content.id FROM content, needle
+    WHERE content.id IN (SELECT value FROM json_each(?))
+      AND instr(lower(content.body), needle.value) > 0 AND ${searchableOriginal("content.id")}
+  `).bind(query, JSON.stringify(ids)).all();
+  return new Set(results.map(({ id }) => id));
 }

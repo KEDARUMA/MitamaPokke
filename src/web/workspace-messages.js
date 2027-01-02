@@ -11,6 +11,11 @@ export const workspaceMessages = `
 メモを検索|Search notes|搜索笔记|नोट खोजें|Buscar notas
 検索を閉じる|Close search|关闭搜索|खोज बंद करें|Cerrar búsqueda
 検索|Search|搜索|खोजें|Buscar
+類似度|Similarity|相似度|समानता|Similitud
+検索用の説明文|Search description|搜索说明|खोज विवरण|Descripción para la búsqueda
+未計算|Not calculated|未计算|गणना नहीं हुई|Sin calcular
+一致あり|Match|有匹配|मेल मिला|Coincide
+一致なし|No match|无匹配|मेल नहीं मिला|No coincide
 取り込みの進捗|Import progress|导入进度|इंपोर्ट की प्रगति|Progreso de importación
 一覧の表示形式|View layout|列表布局|सूची का लेआउट|Diseño de la vista
 カード|Cards|卡片|कार्ड|Tarjetas
@@ -21,6 +26,7 @@ export const workspaceMessages = `
 作成日|Created|创建日期|बनाने की तारीख|Creación
 名前|Name|名称|नाम|Nombre
 ラベル|Labels|标签|लेबल|Etiquetas
+ラベル候補|Label suggestions|标签建议|लेबल सुझाव|Sugerencias de etiquetas
 ファイルタイプ|File type|文件类型|फ़ाइल का प्रकार|Tipo de archivo
 サイズ|Size|大小|आकार|Tamaño
 順序|Order|顺序|क्रम|Orden
@@ -109,6 +115,7 @@ Webアクセストークン|Web access token|网页访问令牌|वेब ऐक
 編集表示|Editor view|编辑视图|एडिटर व्यू|Vista de edición
 見たまま編集|Visual editor|可视化编辑|विज़ुअल एडिटर|Editor visual
 コード編集|Code editor|代码编辑|कोड एडिटर|Editor de código
+ソースを整形|Format source|格式化源代码|सोर्स फ़ॉर्मैट करें|Formatear código fuente
 この本文にはコードで扱う要素が含まれます。編集には「コード」を使ってください。|This note contains elements that require the code editor. Switch to Code to edit it.|此笔记含有需要在代码编辑器中修改的元素。请切换到代码模式。|इस नोट में कुछ हिस्सों को कोड एडिटर में ही बदला जा सकता है। एडिट करने के लिए कोड व्यू खोलें।|Esta nota contiene elementos que requieren el editor de código. Cambia a Código para editarlos.
 PDFを新しいタブで開く|Open PDF in a new tab|在新标签页打开 PDF|PDF नए टैब में खोलें|Abrir PDF en una pestaña nueva
 前へ|Previous|上一个|पिछला|Anterior

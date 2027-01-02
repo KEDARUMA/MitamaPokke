@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { Button } from "@heroui/react";
 import { startWorkspace } from "./workspace.js";
+import { LabelAutocomplete } from "./label-autocomplete.jsx";
 import brandIcon from "../../assets/mitamapokke-icon.svg";
 import fileIconSprite from "../../assets/file-icons/file-icons.svg";
 import playbackIconSprite from "../../assets/material-symbols/playback.svg";
@@ -141,6 +142,7 @@ function IconDefinitions() {
       <symbol id="icon-pin" viewBox="0 0 24 24"><path d="m16 3 5 5-3 1-3 3v4l-2 2-7-7 2-2h4l3-3 1-3ZM10 14l-6 6" /></symbol>
       <symbol id="icon-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2" /><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" /></symbol>
       <symbol id="icon-code" viewBox="0 0 24 24"><path d="m8 7-5 5 5 5m8-10 5 5-5 5m-3-12-2 14" /></symbol>
+      <symbol id="icon-format-source" viewBox="0 0 24 24"><path d="M4 5h16M11 10h9m-9 4h9M4 19h16M4 9l3 3-3 3" /></symbol>
       <symbol id="icon-code-block" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="1.5" /><path d="m9 9-3 3 3 3m6-6 3 3-3 3m-2-7-2 8" /></symbol>
       <symbol id="icon-table" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="1" /><path d="M4 10h16M4 14h16M10 5v14m5-14v14" /></symbol>
       <symbol id="icon-row-add" viewBox="0 0 24 24"><rect x="3" y="5" width="12" height="14" rx="1" /><path d="M3 10h12M3 14h12M8 5v14m9-5h5m-2.5-2.5v5" /></symbol>
@@ -210,6 +212,7 @@ function Header({ sidebarOpen, onToggleSidebar }) {
                   <label htmlFor={"library-sort"}>{t("項目")}</label>
                   <select id={"library-sort"}>
                     <option value={"updated"}>{t("更新日")}</option>
+                    <option value={"similarity"} id={"sort-similarity"} hidden>{t("類似度")}</option>
                     <option value={"created"}>{t("作成日")}</option>
                     <option value={"name"}>{t("名前")}</option>
                     <option value={"label"}>{t("ラベル")}</option>
@@ -500,7 +503,7 @@ function NoteDialog() {
           <div id="document-body" className="document-body note-body" role="textbox" aria-multiline="true" aria-label={t("メモ本文")} />
           <RichNoteEditor />
           <div className="field" id="document-label-field" hidden>
-            <input id="document-labels" type="text" aria-label={t("ラベル")} placeholder="#abcd #1234" />
+            <LabelAutocomplete id="document-labels" />
           </div>
           <div className="shared-note-source" id="document-shared-source" hidden>
             <strong id="document-shared-source-label" />
@@ -638,6 +641,9 @@ function RichNoteEditor() {
           </div>
         </div>
         <div className="note-rich-modes" role="group" aria-label={t("編集表示")}>
+          <button type="button" className="icon-button" data-rich-format-source="" aria-label={t("ソースを整形")} title={t("ソースを整形")} hidden>
+            <ButtonIcon name="format-source" />
+          </button>
           <button type="button" className="icon-button" data-rich-mode="visual" aria-pressed="true" aria-label={t("見たまま編集")} title={t("見たまま編集")}>
             <ButtonIcon name="edit" />
           </button>
@@ -723,7 +729,7 @@ function AttachmentDetailDialog() {
       <div className="note-sheet">
         <div id="attachment-detail-body" className="document-body" />
         <div id="attachment-detail-label-field" className="field attachment-detail-label-field" hidden>
-          <input id="attachment-detail-labels" type="text" aria-label={t("ラベル")} placeholder="#abcd #1234" />
+          <LabelAutocomplete id="attachment-detail-labels" />
         </div>
         <p id="attachment-detail-status" className="status" role="status" />
         <p id="attachment-detail-index-status" className="status" role="status" />
@@ -839,6 +845,19 @@ function DocumentInformationDialog() {
         </form>
       </div>
       <dl id="document-meta" />
+      <section className="document-generated-text" id="document-generated-text" hidden>
+        <h3>{t("検索用の説明文")}</h3>
+        <div className="document-generated-content" />
+      </section>
+      <table className="document-search-details" id="document-search-details" hidden>
+        <thead>
+          <tr>
+            <th scope="col">{t("類似度")}</th>
+            <th scope="col">{t("部分一致")}</th>
+          </tr>
+        </thead>
+        <tbody />
+      </table>
       <div id="document-information-source" />
       <p className="status" id="document-information-status" role="status" />
     </dialog>

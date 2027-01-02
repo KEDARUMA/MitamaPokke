@@ -6,12 +6,13 @@ import { TaskItem, TaskList } from "@tiptap/extension-list";
 import { TableKit } from "@tiptap/extension-table";
 import { Markdown } from "@tiptap/markdown";
 import { basicSetup } from "codemirror";
-import { indentWithTab } from "@codemirror/commands";
+import { indentWithTab, isolateHistory } from "@codemirror/commands";
 import { Compartment, EditorState } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import { html } from "@codemirror/lang-html";
 import { markdown } from "@codemirror/lang-markdown";
 import { noteImagePath } from "../note-image-path.js";
+import { noteSourceFormatting } from "./note-source-format.js";
 import { projectRichNote, safeNoteLink } from "./rich-note-content.js";
 
 // リスト・表・コードブロック固有のTab操作を優先し、通常の段落では字下げする。
@@ -79,6 +80,7 @@ export function setupRichNoteEditor({ host, resolveImage }) {
   const code = host.querySelector("[data-rich-code]");
   const notice = host.querySelector("[data-rich-notice]");
   const controls = host.querySelector("[data-rich-controls]");
+  const formatSource = controls.querySelector("[data-rich-format-source]");
   const toolbar = host.querySelector("[data-rich-toolbar]");
   const headingSelect = host.querySelector("[data-rich-heading]");
   const tableMenu = host.querySelector("#note-table-menu");
@@ -136,6 +138,8 @@ export function setupRichNoteEditor({ host, resolveImage }) {
     const visualMode = mode === "visual";
     visual.hidden = !visualMode;
     code.hidden = visualMode;
+    formatSource.hidden = mode !== "code";
+    formatSource.disabled = !editable;
     toolbar.hidden = !visualMode || preserveLayout;
     headingSelect.hidden = !visualMode || preserveLayout;
     headingSelect.disabled = locked;
@@ -347,6 +351,14 @@ export function setupRichNoteEditor({ host, resolveImage }) {
       focus();
     });
   }
+
+  // 通常の入力と同じ履歴・保存経路に、整形を一回の編集として渡す。
+  formatSource.addEventListener("click", () => {
+    if (mode !== "code" || !editable || !sourceEditor) return;
+    const changes = noteSourceFormatting(sourceEditor.state.doc.toString(), format);
+    if (changes.length) sourceEditor.dispatch({ changes, annotations: isolateHistory.of("full") });
+    sourceEditor.focus();
+  });
 
   // ツールバーではポインター操作でも本文の選択範囲を維持する。
   controls.addEventListener("mousedown", event => {

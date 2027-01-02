@@ -15,11 +15,12 @@ const PASSAGE_OVERLAP = 160;
 const BATCH_SIZE = 12;
 const JOB_LEASE_MS = 5 * 60 * 1000;
 const PAGE_SIZE = 128;
-const RESULT_LIMIT = 10;
+// 複数の添付が同じメモにまとまることを考慮した検索候補数。
+const RESULT_LIMIT = 130;
 // 画像の説明文などを含む索引を、以前のベクトルだけの索引と区別する。
 export const SEARCH_CONTENT_VERSION = 1;
 // 日本語の架空サンプルで関連資料と無関係な資料を比べて決めた初期値。
-const MIN_SIMILARITY = { text: 0.68, image: 0.64, audio: 0.64, video: 0.64 };
+const MIN_SIMILARITY = { text: 0.696, image: 0.648, audio: 0.64, video: 0.64 };
 // 直接推論に渡す画像形式。MIME不明の場合は拡張子を使う。
 const IMAGE_MIME_TYPES = new Map([
   ["png", "image/png"], ["jpg", "image/jpeg"], ["jpeg", "image/jpeg"], ["webp", "image/webp"],
@@ -230,10 +231,24 @@ function isLowSurrogate(value) {
   return value >= 0xdc00 && value <= 0xdfff;
 }
 
-// 意味索引が完了した原本を、各原本で最も近い断片の類似度順に返す。
-export async function findSemanticOriginals(env, query) {
+// 検索候補とインフォメーションで同じ検索語ベクトルを使う。
+export async function embedSearchQuery(env, query) {
   const [searchVector] = await embedText(env, ["task: search result | query: " + query]);
+  return searchVector;
+}
+
+// 意味索引が完了した原本を、各原本で最も近い断片の類似度順に返す。
+export async function findSemanticOriginals(env, searchVector) {
   if (vectorSearchEnabled(env)) return findVectorOriginals(env, searchVector, MIN_SIMILARITY, RESULT_LIMIT);
+  const best = await scoreSemanticPassages(env, searchVector);
+  return [...best.values()]
+    .sort((first, second) => second.score - first.score || first.id.localeCompare(second.id))
+    .slice(0, RESULT_LIMIT);
+}
+
+// 表示対象を指定したときは、しきい値未満も含めて各原本の最大類似度を求める。
+export async function scoreSemanticPassages(env, searchVector, ids) {
+  const target = ids ? [JSON.stringify(ids)] : [];
   const best = new Map();
   let lastId = "";
   let lastPosition = -1;
@@ -243,30 +258,29 @@ export async function findSemanticOriginals(env, query) {
     FROM semantic_passages AS passage
     JOIN semantic_index AS state ON state.original_id = passage.original_id
     WHERE state.state = 'indexed' AND passage.start_seconds IS NULL AND ${searchableOriginal("passage.original_id")}
+      ${ids ? "AND passage.original_id IN (SELECT value FROM json_each(?))" : ""}
       AND (passage.original_id, passage.position) > (?, ?)
     ORDER BY passage.original_id, passage.position
     LIMIT ?
   `);
   while (true) {
-    const { results } = await page.bind(lastId, lastPosition, PAGE_SIZE).all();
+    const { results } = await page.bind(...target, lastId, lastPosition, PAGE_SIZE).all();
     for (const { id, position, excerpt, embedding, kind, document_location } of results) {
       const score = cosine(searchVector, JSON.parse(embedding));
-      if (score >= MIN_SIMILARITY[kind] && (!best.has(id) || score > best.get(id).score)) {
+      if (score !== null && (ids || score >= MIN_SIMILARITY[kind]) && (!best.has(id) || score > best.get(id).score)) {
         const reference = document_location ? { location: JSON.parse(document_location) } : {};
-        best.set(id, { id, excerpt, score, ...reference });
+        best.set(id, { id, excerpt, score, eligible: score >= MIN_SIMILARITY[kind], ...reference });
       }
       lastId = id;
       lastPosition = position;
     }
     if (results.length < PAGE_SIZE) break;
   }
-  return Array.from(best.values())
-    .sort((first, second) => second.score - first.score || first.id.localeCompare(second.id))
-    .slice(0, RESULT_LIMIT);
+  return best;
 }
 
 // 正規化済みのベクトル同士のコサイン類似度。
 function cosine(first, second) {
-  if (first.length !== second.length) return -1;
+  if (first.length !== second.length) return null;
   return first.reduce((sum, value, index) => sum + value * second[index], 0);
 }
